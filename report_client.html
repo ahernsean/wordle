@@ -2939,11 +2939,15 @@
         step=(text,range)=>{const button=element("button","",text);button.type="button";button.addEventListener("click",()=>zoomLeaderboard(range));return button;};
       nav.setAttribute("aria-label","Leaderboard zoom");
       nav.append(step("All openers",null));
+      // Each step names the range it stands for, as a histogram bar does, and
+      // the last is the range shown.
       trail.forEach((range,index)=>{
         nav.append(element("span","dim","›"));
-        nav.append(index===trail.length-1
-          ?element("strong","","ERD "+erdRangeText(range,denominator))
-          :step("ERD "+erdRangeText(range,denominator),range));
+        const current=index===trail.length-1,
+          node=current?element("strong","","ERD "+erdRangeText(range,denominator)):step("ERD "+erdRangeText(range,denominator),range);
+        node.dataset.erdNumeratorRange=erdNumeratorRangeText(range);
+        if(current)node.setAttribute("aria-current","true");
+        nav.append(node);
       });
       const widen=(text,end,label)=>{
         const button=element("button","leaderboard-widen",text);button.type="button";button.setAttribute("aria-label",label);

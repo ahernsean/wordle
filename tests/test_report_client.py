@@ -2919,13 +2919,22 @@ class ReportClientContract:
     def _caption(self):
         return self.page.locator(".leaderboard-caption").inner_text()
 
-    def _zoom_trail_text(self):
-        """The zoom trail's ranges, without the widening buttons beside them."""
-        return " ".join(self.page.evaluate("""() => {
-          const trail = document.querySelector('.erd-zoom-trail');
-          return [...trail.children].filter(step => !step.classList.contains('erd-zoom-widen'))
-            .map(step => step.innerText).join(' ');
-        }""").split())
+    def _zoom_trail(self):
+        """The ranges the zoom trail climbs through, outermost first, and
+        which of its steps is the range shown.  A step that is not shown is a
+        button, since its whole purpose is to be returned to."""
+        return self.page.evaluate("""() => [...document.querySelectorAll(
+            '.erd-zoom-trail [data-erd-numerator-range]')].map(step => ({
+              range: step.dataset.erdNumeratorRange,
+              current: step.getAttribute('aria-current') === 'true',
+              button: step.tagName === 'BUTTON'}))""")
+
+    def _assert_zoom_trail(self, *ranges):
+        """The trail climbs through `ranges` to the last, which is shown."""
+        self.assertEqual(self._zoom_trail(), [
+            {"range": range, "current": index == len(ranges) - 1,
+             "button": index != len(ranges) - 1}
+            for index, range in enumerate(ranges)])
 
     def test_a_long_leaderboard_opens_on_its_distribution(self):
         """Overview first: the field's shape, then its first page.
@@ -3304,8 +3313,10 @@ class ReportClientContract:
         self.assertEqual(cards.count(), 25)
         self.assertEqual(self.page.locator(".leaderboard-pager").count(), 2)
         self.assertEqual(self.page.locator(".leaderboard-pager .leaderboard-widen").count(), 0)
-        widen = self.page.locator(".erd-zoom-trail .leaderboard-widen")
-        self.assertEqual(widen.all_inner_texts(), ["+10\u00a0better", "+10\u00a0worse"])
+        trail = self.page.locator(".erd-zoom-trail")
+        for end in ("better", "worse"):
+            self.assertTrue(trail.get_by_role(
+                "button", name="Include 10 %s openers" % end).is_enabled())
         for width in (375, 390, 800, 1200):
             with self.subTest(width=width):
                 self.page.set_viewport_size({"width": width, "height": 800})
@@ -3314,7 +3325,8 @@ class ReportClientContract:
                     " document.documentElement.clientWidth]")
                 self.assertLessEqual(scroll, client)
         self.page.locator(".erd-zoom-trail button", has_text="All openers").click()
-        self.assertIn("1–25 of 6,000 complete", self._caption())
+        self.page.wait_for_function("() => !location.search.includes('erd_numerator_range')")
+        self.assertEqual(self.page.locator(".leaderboard-pager").count(), 2)
         self.assertEqual(self.page.locator(".leaderboard-widen").count(), 0)
 
     def test_widening_takes_every_opener_tied_at_the_new_end(self):
@@ -3392,14 +3404,28 @@ class ReportClientContract:
         box = self.page.locator(".opener-lookup-form input")
         box.fill(word)
         box.press("Enter")
-        self.page.wait_for_function(
-            "rank => document.querySelector('.opener-lookup-answer')"
-            "?.innerText.includes('Rank ' + rank + ' of')", arg=f"{rank:,}")
+        self.page.locator(
+            ".opener-lookup-answer .leaderboard-card.looked-up[data-identity=%s]" % word
+        ).wait_for()
         return word
 
     def _ranking_marked(self):
         return self.page.locator(
             ".leaderboard-ranking > .leaderboard-card.looked-up")
+
+    def _ranking_ranks(self):
+        """The first and last rank of the ranking's page on screen."""
+        ranks = self.page.locator(".leaderboard-ranking > .leaderboard-card .leaderboard-rank")
+        return ranks.first.inner_text(), ranks.last.inner_text()
+
+    def _wait_for_page(self, page):
+        if page == 1:
+            self.page.wait_for_function(
+                "() => !location.search.includes('leaderboard_page')")
+        else:
+            self.page.wait_for_function(
+                "page => new URLSearchParams(location.search).get('leaderboard_page') === page",
+                arg=str(page))
 
     def test_a_lookup_pages_the_ranking_to_the_looked_up_opener(self):
         """#60 is on page 3 of 300, so a lookup of it pages the ranking there
@@ -3408,25 +3434,24 @@ class ReportClientContract:
         self._open_long_leaderboard(300, query="&poll=600000")
         self._stub_lookup_standing()
         word = self._look_up_ranked(60, 409, 300)
-        self.page.wait_for_function(
-            "() => document.querySelector('.leaderboard-caption')"
-            "?.innerText.includes('51–75 of 300')")
-        self.assertIn("leaderboard_page=3", self.page.url)
+        self._wait_for_page(3)
+        self.assertEqual(self._ranking_ranks(), ("#51", "#75"))
         self.assertEqual(self._ranking_marked().count(), 1)
         self.assertEqual(self._ranking_marked().get_attribute("data-identity"), word)
         self.assertEqual(self._ranking_marked().locator(".leaderboard-rank").inner_text(), "#60")
-        self.assertIn("Rank 60 of 300",
-                      self.page.locator(".opener-lookup-answer").inner_text())
+        self.assertEqual(self.page.locator(
+            ".opener-lookup-answer .leaderboard-card.looked-up").get_attribute("data-identity"), word)
         self.page.locator(".leaderboard-pager").first.get_by_role(
             "button", name="Previous page").click()
-        self.assertIn("26–50 of 300", self._caption())
+        self._wait_for_page(2)
+        self.assertEqual(self._ranking_ranks(), ("#26", "#50"))
         self.assertEqual(self._ranking_marked().count(), 0)
         self.page.go_back()
-        self.page.wait_for_function("() => location.search.includes('leaderboard_page=3')")
-        self.assertIn("51–75 of 300", self._caption())
+        self._wait_for_page(3)
+        self.assertEqual(self._ranking_ranks(), ("#51", "#75"))
         self.page.go_back()
-        self.page.wait_for_function("() => !location.search.includes('leaderboard_page')")
-        self.assertIn("1–25 of 300", self._caption())
+        self._wait_for_page(1)
+        self.assertEqual(self._ranking_ranks(), ("#1", "#25"))
 
     def test_a_lookup_pages_within_the_range_shown(self):
         """In 352..353 -- #121 to #240 -- #200 is the 80th opener, on page 4.
@@ -3435,14 +3460,14 @@ class ReportClientContract:
         self._open_dense_leaderboard("&erd_numerator_range=352-353")
         self._stub_lookup_standing()
         self._look_up_ranked(60, 350, 6000)
-        self.assertIn("1–25 of 120", self._caption())
         self.assertNotIn("leaderboard_page", self.page.url)
+        self.assertIn("erd_numerator_range=352-353", self.page.url)
+        self.assertEqual(self._ranking_ranks(), ("#121", "#145"))
         self.assertEqual(self._ranking_marked().count(), 0)
         word = self._look_up_ranked(200, 353, 6000)
-        self.page.wait_for_function(
-            "() => document.querySelector('.leaderboard-caption')"
-            "?.innerText.includes('76–100 of 120')")
+        self._wait_for_page(4)
         self.assertIn("erd_numerator_range=352-353", self.page.url)
+        self.assertEqual(self._ranking_ranks(), ("#196", "#220"))
         self.assertEqual(self._ranking_marked().get_attribute("data-identity"), word)
 
     def test_a_repeated_lookup_leaves_the_page_the_reader_chose(self):
@@ -3451,10 +3476,10 @@ class ReportClientContract:
         self._open_long_leaderboard(300, query="&poll=600000")
         self._stub_lookup_standing()
         self._look_up_ranked(60, 409, 300)
-        self.page.wait_for_function("() => location.search.includes('leaderboard_page=3')")
+        self._wait_for_page(3)
         self.page.locator(".leaderboard-pager").first.get_by_role(
             "button", name="First page").click()
-        self.assertIn("1–25 of 300", self._caption())
+        self._wait_for_page(1)
         self.page.evaluate("""() => {
           const stubbedFetch = window.fetch;
           let generation = 0;
@@ -3481,11 +3506,9 @@ class ReportClientContract:
             self.page.evaluate(
                 "async () => { await window.__reportClient.fetchReport(); }")
         self.page.wait_for_function("() => window.__repeatedLookups >= 1")
-        self.page.wait_for_function(
-            "() => !document.querySelector('.opener-lookup-answer')"
-            "?.innerText.includes('Looking up')")
-        self.assertIn("1–25 of 300", self._caption())
+        self.page.locator(".opener-lookup-answer .leaderboard-card.looked-up").wait_for()
         self.assertNotIn("leaderboard_page", self.page.url)
+        self.assertEqual(self._ranking_ranks(), ("#1", "#25"))
 
     def test_cards_fetch_their_breakdowns_as_they_come_on_screen(self):
         """A card costs a request only once the reader nears it.
@@ -3557,9 +3580,7 @@ class ReportClientContract:
         self.assertIn("erd_numerator_range=350-351", self.page.url)
         self.assertIn("1–25 of 120 with ERD 3.5000–3.5100", self._caption())
         self.assertEqual(self.page.locator(".erd-histogram-bar").count(), 2)
-        self.assertEqual(
-            self._zoom_trail_text(),
-            "All openers › ERD 3.5000–3.5100")
+        self._assert_zoom_trail("350-351")
 
         self.page.locator("button.erd-histogram-bar").nth(1).click()
         self.assertIn("erd_numerator_range=351-351", self.page.url)
@@ -3576,12 +3597,12 @@ class ReportClientContract:
         self.assertEqual(cards.count(), 60)
         # A zoomed card keeps its place in the whole ranking.
         self.assertEqual(cards.first.locator(".leaderboard-rank").inner_text(), "#61")
-        self.assertEqual(
-            self._zoom_trail_text(),
-            "All openers › ERD 3.5000–3.5100 › ERD 3.5100")
+        self._assert_zoom_trail("350-351", "351-351")
 
         # The trail climbs; Back retraces.
-        self.page.locator(".erd-zoom-trail button", has_text="3.5100").click()
+        self.page.locator(".erd-zoom-trail button[data-erd-numerator-range='350-351']").click()
+        self.assertIn("erd_numerator_range=350-351", self.page.url)
+        self._assert_zoom_trail("350-351")
         self.assertIn("1–25 of 120", self._caption())
         self.assertEqual(self.page.evaluate("() => window.__rankingFetches"),
                          rankings)
@@ -3767,9 +3788,7 @@ class ReportClientContract:
         self.assertEqual((scale, rise), (2, 1))
         self.assertIn("erd_numerator_range=425-574", self.page.url)
         self.assertIn("1–25 of 150 with ERD 4.2500–5.7400", self._caption())
-        self.assertEqual(
-            self._zoom_trail_text(),
-            "All openers › ERD 4.2500–5.7400")
+        self._assert_zoom_trail("425-574")
         self.assertEqual(self.page.evaluate("() => window.__rankingFetches"), rankings)
 
         self.page.wait_for_function(
@@ -3832,9 +3851,7 @@ class ReportClientContract:
         self._open_long_leaderboard(300, query="&poll=600000&erd_numerator_range=400-404")
         self.page.evaluate(self.PINCH_JS, [[0.2, 0.8], [0, 1], True])
         self.assertIn("erd_numerator_range=401-403", self.page.url)
-        self.assertEqual(
-            self._zoom_trail_text(),
-            "All openers › ERD 4.0000–4.0400 › ERD 4.0100–4.0300")
+        self._assert_zoom_trail("400-404", "401-403")
 
     # Touch pointers on the histogram, one event per step: [type, pointer,
     # fraction of the chart's width, pixels below the chart's middle].  A
