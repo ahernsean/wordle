@@ -2919,6 +2919,14 @@ class ReportClientContract:
     def _caption(self):
         return self.page.locator(".leaderboard-caption").inner_text()
 
+    def _zoom_trail_text(self):
+        """The zoom trail's ranges, without the widening buttons beside them."""
+        return " ".join(self.page.evaluate("""() => {
+          const trail = document.querySelector('.erd-zoom-trail');
+          return [...trail.children].filter(step => !step.classList.contains('erd-zoom-widen'))
+            .map(step => step.innerText).join(' ');
+        }""").split())
+
     def test_a_long_leaderboard_opens_on_its_distribution(self):
         """Overview first: the field's shape, then its first page.
 
@@ -3550,7 +3558,7 @@ class ReportClientContract:
         self.assertIn("1–25 of 120 with ERD 3.5000–3.5100", self._caption())
         self.assertEqual(self.page.locator(".erd-histogram-bar").count(), 2)
         self.assertEqual(
-            " ".join(self.page.locator(".erd-zoom-trail").inner_text().split()),
+            self._zoom_trail_text(),
             "All openers › ERD 3.5000–3.5100")
 
         self.page.locator("button.erd-histogram-bar").nth(1).click()
@@ -3569,7 +3577,7 @@ class ReportClientContract:
         # A zoomed card keeps its place in the whole ranking.
         self.assertEqual(cards.first.locator(".leaderboard-rank").inner_text(), "#61")
         self.assertEqual(
-            " ".join(self.page.locator(".erd-zoom-trail").inner_text().split()),
+            self._zoom_trail_text(),
             "All openers › ERD 3.5000–3.5100 › ERD 3.5100")
 
         # The trail climbs; Back retraces.
@@ -3760,7 +3768,7 @@ class ReportClientContract:
         self.assertIn("erd_numerator_range=425-574", self.page.url)
         self.assertIn("1–25 of 150 with ERD 4.2500–5.7400", self._caption())
         self.assertEqual(
-            " ".join(self.page.locator(".erd-zoom-trail").inner_text().split()),
+            self._zoom_trail_text(),
             "All openers › ERD 4.2500–5.7400")
         self.assertEqual(self.page.evaluate("() => window.__rankingFetches"), rankings)
 
@@ -3825,7 +3833,7 @@ class ReportClientContract:
         self.page.evaluate(self.PINCH_JS, [[0.2, 0.8], [0, 1], True])
         self.assertIn("erd_numerator_range=401-403", self.page.url)
         self.assertEqual(
-            " ".join(self.page.locator(".erd-zoom-trail").inner_text().split()),
+            self._zoom_trail_text(),
             "All openers › ERD 4.0000–4.0400 › ERD 4.0100–4.0300")
 
     # Touch pointers on the histogram, one event per step: [type, pointer,
