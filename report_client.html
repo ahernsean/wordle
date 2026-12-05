@@ -263,11 +263,8 @@
     .leaderboard-neighbour { display:flex; align-items:center; gap:.55rem; width:100%; text-align:left; background:var(--panel); padding:.35rem .75rem; }
     .leaderboard-card .card-title.clickable { cursor:pointer; }
     .leaderboard-breakdown-retry { display:block; width:100%; margin:.4rem 0; text-align:left; }
-    /* The pager is as wide as its page row, so the widening buttons sit
-       under that row's ends at any width. */
-    .leaderboard-pager { display:inline-flex; flex-direction:column; gap:.4rem; max-width:100%; margin:.4rem 0 .6rem; scroll-margin-top:calc(var(--sticky-top,0px) + 3rem); }
+    .leaderboard-pager { max-width:100%; margin:.4rem 0 .6rem; scroll-margin-top:calc(var(--sticky-top,0px) + 3rem); }
     .leaderboard-page-row { display:flex; flex-wrap:wrap; align-items:center; gap:.4rem; }
-    .leaderboard-widen-row { display:flex; justify-content:space-between; gap:.6rem; }
     .leaderboard-widen { border-radius:999px; border-color:var(--blue); color:var(--blue); font-weight:600; padding:.25rem .75rem; }
     .leaderboard-page-box { display:inline-flex; align-items:center; white-space:nowrap; }
     .leaderboard-page-input { width:4.5em; }
@@ -277,9 +274,13 @@
     .opener-lookup-position { display:flex; flex-wrap:wrap; align-items:baseline; gap:.35rem .6rem; margin-bottom:.5rem; font-size:1.05rem; }
     .opener-lookup-position .dim { font-size:.85rem; }
     /* The looked-up opener is a row of its own neighbourhood, so it is marked
-       in place rather than repeated above it. */
+       in place rather than repeated above it, and in the ranking too when it
+       is on the page shown. */
     .leaderboard-card.looked-up { border-color:var(--green); box-shadow:inset 3px 0 var(--green); }
     .erd-zoom-trail { display:flex; flex-wrap:wrap; align-items:center; gap:.3rem .45rem; margin:.25rem 0 .6rem; }
+    /* Widening sits at the trail's far end, or on a line of its own where
+       the trail fills the width. */
+    .erd-zoom-widen { display:flex; gap:.4rem; margin-left:auto; }
     .erd-histogram { margin:.25rem 0 .75rem; }
     .erd-histogram-bars { display:flex; align-items:stretch; gap:1px; height:8rem; border-bottom:1px solid var(--border); }
     /* A bar is the whole column, not just its fill, so a bin of one opener is
@@ -2827,7 +2828,7 @@
           :(trail.length>1?trail[trail.length-2]:field),
         listed=listsAll?inRange:inRange.slice((page-1)*LEADERBOARD_PAGE_ROWS,page*LEADERBOARD_PAGE_ROWS),
         rangeText=requested?" with ERD "+erdRangeText(range,denominator):"";
-      if(requested)fragment.append(renderERDZoomTrail(trail,denominator));
+      if(requested)fragment.append(renderERDZoomTrail(trail,denominator,leaderboardWidening(rows,field,range)));
       if(chartRange&&chartRange.from<chartRange.to)fragment.append(renderERDHistogram(
         chartRange===range?inRange:rows.filter(row=>row.erd_numerator>=chartRange.from&&row.erd_numerator<=chartRange.to),
         chartRange,field,denominator,requested));
@@ -2840,14 +2841,13 @@
             :"Ranked by ERD · showing "+numText(rows.length)+" of "+numText(data.total_rows??rows.length)+" complete")
           :"Ranked by ERD · "+numText((page-1)*LEADERBOARD_PAGE_ROWS+1)+"–"+numText((page-1)*LEADERBOARD_PAGE_ROWS+listed.length)
             +" of "+numText(inRange.length)+(requested?rangeText:" complete")));
-      markLookedUpOpener(fragment);
-      const widening=field&&leaderboardWidening(rows,field,range);
-      fragment.append(leaderboardPager(page,pageCount,widening));
-      if(!listed.length){fragment.append(element("p","empty","No ranked opener has an ERD in this range"));return fragment;}
-      const grid=element("div","grid leaderboard");
+      if(pageCount>1)fragment.append(leaderboardPager(page,pageCount));
+      if(!listed.length){fragment.append(element("p","empty","No ranked opener has an ERD in this range"));markLookedUpOpener(fragment);return fragment;}
+      const grid=element("div","grid leaderboard leaderboard-ranking");
       for(const row of listed)grid.append(leaderboardCard(row,state,{maximumResponseGroupCount}));
       fragment.append(grid);
-      if(pageCount>1)fragment.append(leaderboardPager(page,pageCount,widening));
+      markLookedUpOpener(fragment);
+      if(pageCount>1)fragment.append(leaderboardPager(page,pageCount));
       return fragment;
     }
     // First and last are always one tap; any page between is typed.  The
@@ -2868,7 +2868,7 @@
         worse:last<rows.length-1?asRange(range.from,rows[Math.min(rows.length-1,last+LEADERBOARD_WIDEN_ROWS)].erd_numerator):undefined,
       };
     }
-    function leaderboardPager(page,pageCount,widening){
+    function leaderboardPager(page,pageCount){
       const pager=element("nav","leaderboard-pager");pager.setAttribute("aria-label","Leaderboard pages");
       const step=(text,target,label)=>{
         const button=element("button","",text);button.type="button";button.setAttribute("aria-label",label);
@@ -2884,22 +2884,10 @@
         pageLeaderboard(Math.max(1,Math.min(pageCount,target)));
       });
       const box=element("label","leaderboard-page-box");box.append("Page\u00a0",input,"\u00a0of\u00a0"+numText(pageCount));
-      // Widening changes what the list holds rather than moving through it,
-      // so it is styled apart from paging, with better openers to the left as
-      // on the histogram.  A widened range of the whole field is no range at
-      // all, so null zooms out.
-      const widen=(text,end,label)=>{
-        const button=element("button","leaderboard-widen",text);button.type="button";button.setAttribute("aria-label",label);
-        const target=widening?.[end];
-        button.disabled=target===undefined;button.addEventListener("click",()=>zoomLeaderboard(target));
-        return button;
-      };
-      const pageRow=element("div","leaderboard-page-row"),widenRow=element("div","leaderboard-widen-row");
+      const pageRow=element("div","leaderboard-page-row");
       pageRow.append(step("First",1,"First page"),step("Prev",Math.max(1,page-1),"Previous page"),box,
         step("Next",Math.min(pageCount,page+1),"Next page"),step("Last",pageCount,"Last page"));
-      widenRow.append(widen("+"+LEADERBOARD_WIDEN_ROWS+"\u00a0better","better","Include "+LEADERBOARD_WIDEN_ROWS+" better openers"),
-        widen("+"+LEADERBOARD_WIDEN_ROWS+"\u00a0worse","worse","Include "+LEADERBOARD_WIDEN_ROWS+" worse openers"));
-      pager.append(pageRow,widenRow);
+      pager.append(pageRow);
       return pager;
     }
     const erdRangeText=(range,denominator)=>range.from===range.to
@@ -2942,17 +2930,34 @@
       }
       return trail;
     }
-    function renderERDZoomTrail(trail,denominator){
+    // Widening changes the range rather than moving through it, so it sits
+    // with the range it changes and never with the pager, better openers to
+    // the left as on the histogram.  A widened range of the whole field is no
+    // range at all, so null zooms out.
+    function renderERDZoomTrail(trail,denominator,widening){
       const nav=element("nav","erd-zoom-trail"),
         step=(text,range)=>{const button=element("button","",text);button.type="button";button.addEventListener("click",()=>zoomLeaderboard(range));return button;};
       nav.setAttribute("aria-label","Leaderboard zoom");
       nav.append(step("All openers",null));
+      // Each step names the range it stands for, as a histogram bar does, and
+      // the last is the range shown.
       trail.forEach((range,index)=>{
         nav.append(element("span","dim","›"));
-        nav.append(index===trail.length-1
-          ?element("strong","","ERD "+erdRangeText(range,denominator))
-          :step("ERD "+erdRangeText(range,denominator),range));
+        const current=index===trail.length-1,
+          node=current?element("strong","","ERD "+erdRangeText(range,denominator)):step("ERD "+erdRangeText(range,denominator),range);
+        node.dataset.erdNumeratorRange=erdNumeratorRangeText(range);
+        if(current)node.setAttribute("aria-current","true");
+        nav.append(node);
       });
+      const widen=(text,end,label)=>{
+        const button=element("button","leaderboard-widen",text);button.type="button";button.setAttribute("aria-label",label);
+        const target=widening[end];
+        button.disabled=target===undefined;button.addEventListener("click",()=>zoomLeaderboard(target));
+        return button;
+      },widenGroup=element("span","erd-zoom-widen");
+      widenGroup.append(widen("+"+LEADERBOARD_WIDEN_ROWS+"\u00a0better","better","Include "+LEADERBOARD_WIDEN_ROWS+" better openers"),
+        widen("+"+LEADERBOARD_WIDEN_ROWS+"\u00a0worse","worse","Include "+LEADERBOARD_WIDEN_ROWS+" worse openers"));
+      nav.append(widenGroup);
       return nav;
     }
     // A bar's color places it in the whole field, green at the best ERD to
@@ -3173,6 +3178,9 @@
       for(const marked of root.querySelectorAll(".erd-histogram-bar.looked-up")){
         marked.classList.remove("looked-up");marked.querySelector(".erd-histogram-marker")?.remove();
       }
+      const word=openerStanding?.available?String(openerStanding.word||"").toLowerCase():null;
+      for(const card of root.querySelectorAll(".leaderboard-ranking > .leaderboard-card"))
+        card.classList.toggle("looked-up",card.dataset.identity===word);
       const numerator=openerStanding?.available?openerStanding.erd_numerator:null;
       if(!Number.isInteger(numerator))return;
       for(const bar of root.querySelectorAll(".erd-histogram-bar")){
@@ -3199,15 +3207,30 @@
       redrawLeaderboardZoom(start);
       byId("report").querySelector(".erd-zoom-trail,.erd-histogram,.leaderboard-caption")?.scrollIntoView({block:"nearest"});
     }
-    // A page within the range on screen, from the ranking already held.  The
-    // new page opens at its top, whichever pager it was chosen from.
-    function pageLeaderboard(page){
+    // A page within the range on screen, from the ranking already held.  A
+    // page chosen from a pager opens at its top, whichever pager it was.
+    function pageLeaderboard(page,{scroll=true}={}){
       abortActiveRequest();
       currentState=normalizeState({...currentState,leaderboard_page:page});
       const query=stateQuery(currentState,true).toString();
       history.pushState(null,"",location.pathname+(query?"?"+query:""));
       redrawLeaderboardZoom();
-      byId("report").querySelector(".leaderboard-pager")?.scrollIntoView({block:"start"});
+      if(scroll)byId("report").querySelector(".leaderboard-pager")?.scrollIntoView({block:"start"});
+    }
+    // A word the reader looks up is brought into the ranking below, on the
+    // page of the range shown that holds it, so paging from there moves
+    // through its neighbours.  The page is found by word in the ranking held,
+    // never computed from the answer's rank, which can be a poll newer.  The
+    // reader stays on the answer they asked for, and a word outside the range
+    // shown leaves the ranking where it is.
+    function pageToLookedUpOpener(word){
+      if(currentState.kind!=="leaderboard"||lastReport?.report_kind!=="leaderboard"||contextKey(currentState)!==lastContext)return;
+      const {inRange,listsAll,page}=leaderboardPaging(leaderboardRows(lastReport.data),currentState);
+      if(listsAll)return;
+      const index=inRange.findIndex(row=>row.word===word);
+      if(index<0)return;
+      const target=Math.floor(index/LEADERBOARD_PAGE_ROWS)+1;
+      if(target!==page)pageLeaderboard(target,{scroll:false});
     }
     function redrawLeaderboardZoom(start=null){
       if(currentState.kind!=="leaderboard"||lastReport?.report_kind!=="leaderboard"||contextKey(currentState)!==lastContext)return;
@@ -3348,7 +3371,7 @@
       };
       input.addEventListener("input",()=>{openerLookupText=input.value;});
       form.addEventListener("submit",event=>{
-        event.preventDefault();lookUpOpener(state,input.value);
+        event.preventDefault();lookUpOpener(state,input.value,{showInRanking:true});
       });
       clear.addEventListener("click",()=>{
         openerStanding=null;openerStandingError=null;openerStandingPending=null;
@@ -3361,7 +3384,9 @@
     // The endpoint is the one a card's breakdown already uses: both questions
     // rest on the same reduction of one opener's groups, so asking for either pays
     // for it once.
-    async function lookUpOpener(state,typed){
+    // Only a lookup the reader asked for moves the ranking: the one a poll
+    // repeats to refresh an answer must not undo the paging done since.
+    async function lookUpOpener(state,typed,{showInRanking=false}={}){
       const draw=()=>openerLookupRedraw?.();
       const word=String(typed||"").trim().toLowerCase();
       if(!/^[a-z]{5}$/.test(word)){
@@ -3382,6 +3407,7 @@
         if(openerStandingPending!==word)return;
         openerStandingPending=null;
         openerStanding=standing||{word,available:false,state:"absent"};
+        if(showInRanking&&openerStanding.available)pageToLookedUpOpener(String(openerStanding.word||word).toLowerCase());
       }catch(error){
         if(openerStandingPending!==word)return;
         openerStandingPending=null;openerStanding=null;
