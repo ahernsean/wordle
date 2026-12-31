@@ -1675,7 +1675,13 @@ class ScoreCache:
                 f"{max_remaining_depth}")
 
     def opener_erd_history(self, policy, opener):
-        """Every recorded completion of `opener`, oldest first."""
+        """Every recorded completion of `opener`, oldest first.
+
+        A cache no writer has opened since the table was added has no history
+        to read, and a read-only reader cannot create the table.
+        """
+        if not self._table_exists("opener_erd_history"):
+            return []
         return [dict(row) for row in self._conn.execute(
             """SELECT completed_at, total_guesses, answer_count,
                       max_remaining_depth, response_group_count,
@@ -1687,6 +1693,8 @@ class ScoreCache:
 
     def changed_opener_history_count(self, policy):
         """How many openers have completions that disagree on their result."""
+        if not self._table_exists("opener_erd_history"):
+            return 0
         return self._conn.execute(
             """SELECT COUNT(*) FROM (
                    SELECT opener FROM opener_erd_history

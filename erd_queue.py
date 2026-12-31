@@ -2637,6 +2637,17 @@ class ERDQueue:
             + self._FINISHED_OPENER_WORK_PREDICATE,
             (json.dumps(sorted(opener_work_ids)),))})
 
+    def unfinished_opener_requested_at(self, opener):
+        """When `opener`'s unfinished request was made, or None if it has none.
+
+        Every worker finishing the opener, and every retry, reads the same
+        value until the request is marked complete.
+        """
+        return self._conn.execute(
+            "SELECT MIN(requested_at) FROM opener_work "
+            "WHERE opener = ? AND state != 'complete'",
+            (opener.lower(),)).fetchone()[0]
+
     def openers_finished_since(self, since):
         """How many words had a request completed at or after `since`.
 

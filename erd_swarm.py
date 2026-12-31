@@ -2225,7 +2225,8 @@ class _BranchWorker:
         The completion is dated by the last finalize among the opener's own
         branches, which every worker finishing it reads alike.  An opener whose
         response groups were all solved under other openers has none, and is
-        dated by now.
+        dated by its unfinished request instead, which a retry and a second
+        worker read alike too.
         """
         answer_count = len(self.all_answers)
         total_guesses = erd_numerator(reduction["erd"], answer_count)
@@ -2234,9 +2235,14 @@ class _BranchWorker:
                 f"opener {opener!r} reduced to ERD {reduction['erd']!r}, which "
                 f"is not a whole number of guesses over {answer_count} answers")
         completed_at = timing["completed_at"]
+        if completed_at is None:
+            completed_at = self.queue.unfinished_opener_requested_at(opener)
+        if completed_at is None:
+            raise ValueError(
+                f"opener {opener!r} has no finalized branch and no unfinished "
+                f"request to date its completion by")
         self.score_cache.record_opener_erd_history(
-            opener, ERD_ALL,
-            int(time.time()) if completed_at is None else completed_at,
+            opener, ERD_ALL, completed_at,
             total_guesses, answer_count, reduction["max_remaining_depth"],
             reduction["response_group_count"], telemetry_epochs)
 

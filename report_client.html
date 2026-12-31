@@ -3818,7 +3818,10 @@
       else scrollTo(readingPosition.left,readingPosition.top);
     }
     function leaderboardRowsChanged(report,previousReport){
-      const shape=data=>({columns:data.columns,rows:data.rows,total_rows:data.total_rows});
+      // The changed count is drawn only when it is above zero, so its arrival
+      // or departure adds or removes a metric, which a refresh cannot do.
+      const shape=data=>({columns:data.columns,rows:data.rows,total_rows:data.total_rows,
+        changed_shown:Boolean(data.changed_opener_count)});
       return JSON.stringify(semanticProjection(shape(report.data)))!==JSON.stringify(semanticProjection(shape(previousReport.data)));
     }
     function refreshLeaderboardMetrics(report){

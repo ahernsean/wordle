@@ -4184,7 +4184,6 @@ class ReportClientContract:
             if (!String(url).includes('/leaderboard') || String(url).includes('branch_target=')) return response;
             const report = await response.json();
             report.data.changed_opener_count = 3;
-            report.data.columns.erd_numerator[0] -= 1;
             return new Response(JSON.stringify(report), {
               status: 200, headers: {'Content-Type': 'application/json'}});
           });

@@ -189,6 +189,20 @@ class OpenerERDHistoryTest(unittest.TestCase):
 
         self.assertEqual(len(self.cache.opener_erd_history(ERD_ALL, "salet")), 1)
 
+    def test_a_cache_without_the_table_reads_as_no_history(self):
+        path = os.path.join(self._tmp.name, "before.sqlite3")
+        ScoreCache(path, ANSWERS, checkpoint_on_close=False).close()
+        connection = sqlite3.connect(path)
+        connection.execute("DROP TABLE opener_erd_history")
+        connection.commit()
+        connection.close()
+
+        reader = ScoreCache(path, ANSWERS, checkpoint_on_close=False,
+                            read_only=True)
+        self.addCleanup(reader.close)
+        self.assertEqual(reader.opener_erd_history(ERD_ALL, "salet"), [])
+        self.assertEqual(reader.changed_opener_history_count(ERD_ALL), 0)
+
     def test_only_openers_whose_completions_disagree_count_as_changed(self):
         self._record(100, 6, opener="salet")
         self._record(200, 6, opener="salet")

@@ -2656,6 +2656,17 @@ class TestCeilingTelemetry(_TmpQueue):
         self.assertEqual(row["infeasible_candidates"], 2)
         self.assertEqual(row["infeasible_nodes"], 1_200)
 
+    def test_an_unfinished_request_dates_its_opener_until_it_completes(self):
+        branch_key = ScoreCache.encode_subset(["crane", "slate"])
+        with mock.patch("erd_queue.time.time", return_value=1_000):
+            self.q.add_pending_many([(branch_key, 2, 0, "trace", "-----")])
+
+        self.assertEqual(self.q.unfinished_opener_requested_at("TRACE"), 1_000)
+        self.assertIsNone(self.q.unfinished_opener_requested_at("crane"))
+        self.q.mark_done(branch_key)
+        self.q.mark_openers_complete(["trace"])
+        self.assertIsNone(self.q.unfinished_opener_requested_at("trace"))
+
     def test_completed_opener_timing_uses_the_spine_opener(self):
         old_branch_key = ScoreCache.encode_subset(["crane", "slate"])
         new_branch_key = ScoreCache.encode_subset(["trace", "stale"])

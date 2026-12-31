@@ -1210,6 +1210,23 @@ class ReportModelTest(unittest.TestCase):
         self.assertEqual([row["erd_numerator"] for row in standing["history"]],
                          [6])
 
+    def test_a_cache_from_before_the_history_still_ranks_and_answers(self):
+        answers, sources = self._standing_sources()
+        self._store_opener_reductions(sources, answers)
+        connection = sqlite3.connect(sources.cache_path)
+        connection.execute("DROP TABLE opener_erd_history")
+        connection.commit()
+        connection.close()
+
+        data = collect_report(
+            sources, ReportRequest(report_kind="leaderboard"))["data"]
+        standing = self._standing_for(sources, "raise")
+
+        self.assertEqual(data["counts"]["complete"], 3)
+        self.assertEqual(data["changed_opener_count"], 0)
+        self.assertEqual(standing["state"], "complete")
+        self.assertEqual(standing["history"], [])
+
     def test_the_ranking_counts_openers_whose_completions_disagree(self):
         answers, sources = self._standing_sources()
         self._store_opener_reductions(sources, answers)

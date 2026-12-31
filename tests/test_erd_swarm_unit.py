@@ -3609,17 +3609,39 @@ class TestCompletingOpeners(unittest.TestCase):
         worker.score_cache.record_opener_erd_history.assert_called_once_with(
             "salet", erd_swarm.ERD_ALL, 160, 17, len(BRANCH), 6, 2, (3,))
 
-    def test_an_opener_with_no_branch_of_its_own_is_dated_by_now(self):
+    def test_an_opener_with_no_branch_of_its_own_is_dated_by_its_request(self):
         worker = self._worker(_reduction("complete"))
         worker.queue.completed_opener_timing.return_value = {
             **_TIMING, "completed_at": None, "telemetry_epochs": None}
+        worker.queue.unfinished_opener_requested_at.return_value = 4_000
+        # The first flip fails, so the opener is finished a second time, as
+        # the stranded-opener check does a minute later.
+        worker.queue.mark_openers_complete.side_effect = [
+            sqlite3.OperationalError("locked"), None]
 
-        with mock.patch.object(erd_swarm.time, "time", return_value=5_000.5):
+        with self.assertRaises(sqlite3.OperationalError):
+            worker._complete_openers(["salet"])
+        with mock.patch.object(erd_swarm.time, "time", return_value=9_999):
             worker._complete_openers(["salet"])
 
-        worker.score_cache.record_opener_erd_history.assert_called_once_with(
-            "salet", erd_swarm.ERD_ALL, 5_000, 17, len(BRANCH), 6, 2, ())
-        worker.queue.mark_openers_complete.assert_called_once_with(["salet"])
+        # Both attempts name the same completion, so the second is the same
+        # row rather than another one.
+        self.assertEqual(
+            worker.score_cache.record_opener_erd_history.call_args_list,
+            [mock.call("salet", erd_swarm.ERD_ALL, 4_000, 17, len(BRANCH),
+                       6, 2, ())] * 2)
+
+    def test_an_opener_with_nothing_to_date_it_by_is_not_done(self):
+        worker = self._worker(_reduction("complete"))
+        worker.queue.completed_opener_timing.return_value = {
+            **_TIMING, "completed_at": None}
+        worker.queue.unfinished_opener_requested_at.return_value = None
+
+        with self.assertLogs("wordle", level="ERROR"):
+            worker._complete_openers(["salet"])
+
+        worker.score_cache.record_opener_erd_history.assert_not_called()
+        worker.queue.mark_openers_complete.assert_not_called()
 
     def test_an_erd_off_its_answer_lattice_leaves_the_opener_not_done(self):
         worker = self._worker(_reduction("complete", erd=3.5))
