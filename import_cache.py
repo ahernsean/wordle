@@ -70,6 +70,11 @@ import sys
 import time
 from collections import deque
 
+try:
+    import console  # Pythonista
+except ImportError:
+    console = None
+
 from cache_sqlite import (EXACT_SCORE_TOLERANCE, ScoreCache,
                           branch_reference, exact_results_agree)
 from wordle_engine import load_word_list
@@ -152,6 +157,30 @@ def _bootstrap_target_schema(target_path: str) -> None:
     already-current target.
     """
     ScoreCache(target_path, load_word_list(ANSWER_FILE)).close()
+
+
+def _set_screen_kept_awake(awake: bool) -> None:
+    """Hold off the phone's auto-lock while `awake`, under Pythonista.
+
+    iOS suspends Pythonista when the screen locks, which stops a merge that
+    runs for minutes.  Auto-lock is all this holds off: locking the phone by
+    hand, or leaving Pythonista, still suspends it.  Elsewhere there is no
+    screen to keep awake.
+    """
+    if console is not None:
+        console.set_idle_timer_disabled(awake)
+
+
+def _rollback_if_open(conn) -> None:
+    """Roll back the write transaction a failed statement left open, if any.
+
+    Some failures end the transaction themselves: SQLite rolls it back on a
+    full disk, an I/O error, or an interrupt.  A second ROLLBACK then raises
+    "cannot rollback - no transaction is active", and that error, not the
+    one that stopped the batch, is what reaches the reader.
+    """
+    if conn.in_transaction:
+        conn.execute('ROLLBACK')
 
 
 def _merge_table(conn, table: str) -> int:
@@ -342,7 +371,7 @@ def _route_legacy_budget_rows(conn) -> int:
     except ImportConflict:
         raise
     except Exception:
-        conn.execute('ROLLBACK')
+        _rollback_if_open(conn)
         raise
     conn.execute('COMMIT')
     return conn.total_changes - before
@@ -538,7 +567,7 @@ def _copy_table_with_progress(conn, table) -> int:
         except ImportConflict:
             raise
         except Exception:
-            conn.execute('ROLLBACK')
+            _rollback_if_open(conn)
             raise
         inserted += conn.total_changes - before
         scanned += len(rows)
@@ -600,6 +629,9 @@ def main():  # pragma: no cover
 
     conn = sqlite3.connect(args.target, timeout=30.0, isolation_level=None)
     try:
+        # Inside the try, so the finally that restores auto-lock covers every
+        # way out once it is held off.
+        _set_screen_kept_awake(True)
         conn.execute('PRAGMA journal_mode=WAL')
         conn.execute(f"ATTACH DATABASE '{args.source}' AS src")
 
@@ -699,6 +731,7 @@ def main():  # pragma: no cover
         except Exception:
             pass
         conn.close()
+        _set_screen_kept_awake(False)
         if args.dry_run and not target_existed:
             # Connecting created an empty shell where no target existed;
             # a dry run must leave no trace.

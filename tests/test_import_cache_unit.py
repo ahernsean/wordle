@@ -35,6 +35,58 @@ class _TmpDB(unittest.TestCase):
         return ScoreCache(self.path(name), WORDS)
 
 
+class TestScreenKeptAwake(unittest.TestCase):
+    """A merge holds off the phone's auto-lock, which would suspend it."""
+
+    def test_pythonista_auto_lock_follows_the_request(self):
+        console = mock.Mock()
+        with mock.patch.object(import_cache, "console", console):
+            import_cache._set_screen_kept_awake(True)
+            import_cache._set_screen_kept_awake(False)
+        self.assertEqual(console.set_idle_timer_disabled.call_args_list,
+                         [mock.call(True), mock.call(False)])
+
+    def _auto_lock_calls(self, argv):
+        console = mock.Mock()
+        with mock.patch.object(import_cache, "console", console), \
+                mock.patch("sys.argv", ["import_cache.py", *argv]), \
+                mock.patch("sys.stdout", io.StringIO()), \
+                mock.patch("sys.stderr", io.StringIO()):
+            try:
+                import_cache.main()
+            except (SystemExit, sqlite3.Error):
+                pass
+        return [call.args[0] for call in
+                console.set_idle_timer_disabled.call_args_list]
+
+    def _source(self):
+        source = os.path.join(self._tmp.name, "source.sqlite3")
+        ScoreCache(source, WORDS).close()
+        return source
+
+    def test_an_import_restores_auto_lock_when_it_finishes(self):
+        target = os.path.join(self._tmp.name, "target.sqlite3")
+        self.assertEqual(
+            self._auto_lock_calls([self._source(), "--target", target]),
+            [True, False])
+
+    def test_an_import_that_cannot_open_its_target_leaves_auto_lock_alone(self):
+        target = os.path.join(self._tmp.name, "missing", "target.sqlite3")
+        self.assertEqual(
+            self._auto_lock_calls([self._source(), "--dry-run",
+                                   "--target", target]),
+            [])
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+
+    def test_without_pythonista_there_is_nothing_to_hold_off(self):
+        with mock.patch.object(import_cache, "console", None):
+            import_cache._set_screen_kept_awake(True)
+            import_cache._set_screen_kept_awake(False)
+
+
 class TestFmtEta(unittest.TestCase):
     def test_seconds_only(self):
         self.assertEqual(import_cache._fmt_eta(45), "45s")

@@ -65,7 +65,7 @@ ANSWER_FILE = DEFAULT_ANSWER_LIST_PATH
 WORDS_FILE = DEFAULT_CANDIDATE_LIST_PATH
 ENGINE_PATH = wordle_engine.__file__
 LOG_FILE = DEFAULT_DEBUG_LOG_PATH
-BUILD = "b143"
+BUILD = "b144"
 
 # Diagnostic log for background solver threads (ERDSolver,
 # BranchPrecacheSolver) — periodic progress, lifecycle events, and any
@@ -405,7 +405,7 @@ def _read_line_with_ghost(prompt, ghost):
 
     def redraw():
         # Rewrite from column 0 rather than tracking cursor deltas: the
-        # prompt and a five-letter word always fit one line.
+        # prompt and up to five five-letter words always fit one line.
         line = ['\r\033[K', prompt, ''.join(typed)]
         if not typed:
             line.append(f"{ANSI_COLORS['gray']}{ghost}{ANSI_RESET}"
@@ -1220,8 +1220,9 @@ def _best_erd_guess(gs, soln):
     """The cached (word, ERD) for a solution's current branch, or None when
     no ERD is known for it yet.
 
-    This is the value print_status tags the status line with, and the guess
-    a bare Enter at the guess prompt plays. Reads through read_for_budget at
+    This is the value print_status tags the status line with, the guess a
+    bare Enter at the guess prompt plays, and the first word a bare Enter at
+    the test prompt compares. Reads through read_for_budget at
     the branch's current budget, so a budget-specific exact result (imported
     or freshly computed under a remaining-depth cap) is visible even when no
     unrestricted result is cached.
@@ -2055,6 +2056,22 @@ def _live_candidate_erd(word, soln, erd_policy, erd_score_cache, guesses,
 # by one space rather than two.
 MAX_COMPARE_WORDS = 5
 
+# ERDs over n answers are whole multiples of 1/n, so two that differ by less
+# than this are the same ERD summed in a different order.
+SCORE_TIE_TOLERANCE = 1e-9
+
+
+def _default_test_words(gs, soln):
+    """What a bare Enter at the test prompt would compare: the recommended
+    guess, then every other remaining possible answer.  Empty when no guess
+    is recommended yet or the list is longer than one comparison."""
+    hit = _best_erd_guess(gs, soln)
+    if hit is None:
+        return []
+    best_guess = hit[0]
+    words = [best_guess] + [w for w in soln.current_words if w != best_guess]
+    return words if len(words) <= MAX_COMPARE_WORDS else []
+
 
 def _compare_words(words, soln, step2_pool=None, constraint_compliant=False,
                    all_words=None, erd_cache=None, gs=None):
@@ -2089,20 +2106,23 @@ def _compare_words(words, soln, step2_pool=None, constraint_compliant=False,
                                     gs.pattern_matrix)
                 for w in words
             ]
+    # (label, values, format, higher_better, mark_full_tie).  A row whose
+    # words all tie marks no cell unless mark_full_tie: a full ERD tie is
+    # itself the answer the comparison is read for.
     data_rows = [
-        ('Wt avg',    [s['wt_avg']      for s in all_stats], '{:.1f}', False),
+        ('Wt avg',    [s['wt_avg']      for s in all_stats], '{:.1f}', False, False),
         (_METHOD_SHORT[ScoringMethod.MAX_GROUP_SIZE],
-         [s['max_group_size'] for s in all_stats], '{:d}', False),
-        ('Solve%',    [s['prob_finish'] for s in all_stats], '{:.1%}', True),
+         [s['max_group_size'] for s in all_stats], '{:d}', False, False),
+        ('Solve%',    [s['prob_finish'] for s in all_stats], '{:.1%}', True, False),
     ]
     if any(v is not None for v in erd_vals):
-        data_rows.append(('ERD', erd_vals, '{:.3f}', False))
-    data_rows.append(('Ent. 1', [s['step1'] for s in all_stats], '{:.3f}', True))
+        data_rows.append(('ERD', erd_vals, '{:.3f}', False, True))
+    data_rows.append(('Ent. 1', [s['step1'] for s in all_stats], '{:.3f}', True, False))
     if n > 2:
         data_rows += [
-            ('+ ent. 2', [s['step2'] for s in all_stats], '{:.3f}', True),
-            ('+ ent. 3', [s['step3'] for s in all_stats], '{:.3f}', True),
-            ('Tot. ent', totals,                           '{:.3f}', True),
+            ('+ ent. 2', [s['step2'] for s in all_stats], '{:.3f}', True, False),
+            ('+ ent. 3', [s['step3'] for s in all_stats], '{:.3f}', True, False),
+            ('Tot. ent', totals,                           '{:.3f}', True, False),
         ]
 
     bucket_labels = ['1:', '2-4:', '5-9:', '10-49:', '50+:']
@@ -2111,32 +2131,36 @@ def _compare_words(words, soln, step2_pool=None, constraint_compliant=False,
     for bi, (lbl, hb) in enumerate(zip(bucket_labels, bucket_higher)):
         vals = [s['buckets'][bi] for s in all_stats]
         if any(vals):
-            bucket_rows.append((lbl, vals, '{:d}', hb))
+            bucket_rows.append((lbl, vals, '{:d}', hb, False))
 
     # Column width: wide enough for word names AND every formatted value.
     # Using a consistent format per row means right-justifying to cw
     # automatically aligns decimal points within each row.
     cw = max(len(w) + 1 for w in words)  # +1 for the answer-set '*' marker
-    for _, values, fmt, _ in data_rows + bucket_rows:
+    for _, values, fmt, _, _ in data_rows + bucket_rows:
         for v in values:
             if v is not None:
                 cw = max(cw, len(fmt.format(v)))
 
-    def print_row(label, values, fmt, higher_better=True):
+    def is_tie(a, b):
+        return abs(a - b) < SCORE_TIE_TOLERANCE
+
+    def print_row(label, values, fmt, higher_better, mark_full_tie):
         padded = [('—'.rjust(cw) if v is None else fmt.format(v).rjust(cw))
                   for v in values]
-        # The best value is chosen by its full precision, so a cell can be
-        # green beside one that prints the same.
+        # The best value is chosen by more precision than is printed, so a
+        # cell can be green beside one that prints the same.
         valid = [v for v in values if v is not None]
-        if len(valid) < 2 or all(v == valid[0] for v in valid):
-            best = None
-        else:
+        best = None
+        if len(valid) >= 2:
             best = max(valid) if higher_better else min(valid)
+            if not mark_full_tie and all(is_tie(v, best) for v in valid):
+                best = None
         print(f'  {label:<{lw}} ', end='')
         for i, (p, v) in enumerate(zip(padded, values)):
             if i:
                 print('  ', end='')
-            if best is not None and v is not None and v == best:
+            if best is not None and v is not None and is_tie(v, best):
                 with colored_text('green'):
                     print(p, end='')
             else:
@@ -2148,13 +2172,13 @@ def _compare_words(words, soln, step2_pool=None, constraint_compliant=False,
           + '  '.join((w.upper() + _mark(w).strip()).rjust(cw)
                       for w in words))
 
-    for label, values, fmt, hb in data_rows:
-        print_row(label, values, fmt, hb)
+    for row in data_rows:
+        print_row(*row)
 
     if bucket_rows:
         print()
-        for label, values, fmt, hb in bucket_rows:
-            print_row(label, values, fmt, hb)
+        for row in bucket_rows:
+            print_row(*row)
 
 
 def cmd_test(gs, inline=''):
@@ -2167,11 +2191,21 @@ def cmd_test(gs, inline=''):
     if not _has_remaining_words(soln):
         return
 
+    if _is_hard_mode(gs):
+        # Reuse the long-lived, vocabulary-scoped hard-mode ERD cache so
+        # try-mode and the background solver trade sub-results for free —
+        # both use the exact same eligible-guess vocabulary for this position.
+        # The default below reads this cache too, so scope it first.
+        eligible = soln.constraint_compliant_words(gs.all_words)
+        gs.constrained_erd_cache.set_scope(
+            MemoryScoreCache.fingerprint_vocabulary(eligible))
+
     if inline:
         line = inline
     else:
-        print("Words to test? ", end="")
-        line = input().strip()
+        line = input_with_default(
+            "Words to test? ",
+            " ".join(_default_test_words(gs, soln))).strip()
 
     words = line.lower().split()
     if not 1 <= len(words) <= MAX_COMPARE_WORDS:
@@ -2189,12 +2223,6 @@ def cmd_test(gs, inline=''):
     if _is_hard_mode(gs):
         step2_pool = None
         constraint_compliant = True
-        # Reuse the long-lived, vocabulary-scoped hard-mode ERD cache so
-        # try-mode and the background solver trade sub-results for free —
-        # both use the exact same eligible-guess vocabulary for this position.
-        eligible = soln.constraint_compliant_words(gs.all_words)
-        gs.constrained_erd_cache.set_scope(
-            MemoryScoreCache.fingerprint_vocabulary(eligible))
         erd_cache = gs.constrained_erd_cache
     elif _is_possible_answers_mode(gs):
         step2_pool = None
@@ -2684,7 +2712,8 @@ def cmd_help(gs):
   b = Board (entropy vs max group size)
   l = Lookahead (two-step entropy)
   d = Display remaining words
-  t = Test 1 to 5 words (all methods + lookahead)
+  t = Test 1 to 5 words (Enter alone compares the best ERD word
+      with the remaining answers, when they fit)
   i = Include letters (filter)
   x = eXclude letters (filter)
   u = Undo last guess  ({nguesses} guesses so far)

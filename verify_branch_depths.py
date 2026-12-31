@@ -36,8 +36,8 @@ reading that same child back agrees with them.
 
 `--repair` writes each reduced value back, and rewrites `max_depth` only.  A
 stale `best_score` is reported but never rewritten: a wrong ERD may mean
-`best_guess` is no longer the argmin, which only a re-search
-(verify_erd_cache.py) can settle.
+`best_guess` is no longer the argmin, which only an exact re-solve of the
+branch from a clean cache can settle.
 
 The two directions are not equally safe to repair, so they are not repaired
 alike.  Raising a depth only ever withdraws reuse, and is always applied.

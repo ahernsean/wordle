@@ -3,7 +3,7 @@
 from contextlib import contextmanager
 from cache_sqlite import ScoreCache
 import errno
-from http.server import ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from threading import Event, Lock, Thread
 import io
 import copy
@@ -850,10 +850,50 @@ class ReportServerMainTest(unittest.TestCase):
             patch("sys.argv", ["report_server.py"]),
             patch("report_server.ensure_runtime_dir"),
             patch("report_server.build_configuration", return_value=fixture_configuration()),
-            patch("report_server.ThreadingHTTPServer", return_value=server),
+            patch("report_server.ReportHTTPServer", return_value=server),
         ):
             main()
         server.server_close.assert_called_once_with()
+
+
+class ReportHTTPServerErrorTest(unittest.TestCase):
+    """The server's request loop is what reports a request that raised."""
+
+    @staticmethod
+    def _stderr_after_a_request_raising(error):
+        class RaisingHandler(BaseHTTPRequestHandler):
+            def log_message(self, _format, *_args):
+                return
+
+            def do_GET(self):
+                raise error
+
+        server = report_server.ReportHTTPServer(("127.0.0.1", 0), RaisingHandler)
+        # Handler threads are joined at close, so everything the request
+        # printed is written before stderr is read.
+        server.daemon_threads = False
+        thread = Thread(target=server.serve_forever, daemon=True)
+        with patch("sys.stderr", new_callable=io.StringIO) as stderr:
+            thread.start()
+            try:
+                with urlopen(f"http://127.0.0.1:{server.server_port}/", timeout=10):
+                    pass
+            except OSError:
+                pass
+            finally:
+                server.shutdown()
+                server.server_close()
+                thread.join(timeout=10)
+        return stderr.getvalue()
+
+    def test_a_reader_disconnecting_prints_nothing(self):
+        for error in (BrokenPipeError(), ConnectionResetError()):
+            with self.subTest(error=type(error).__name__):
+                self.assertEqual(self._stderr_after_a_request_raising(error), "")
+
+    def test_any_other_request_failure_is_still_reported(self):
+        output = self._stderr_after_a_request_raising(ValueError("broken"))
+        self.assertIn("ValueError", output)
 
 
 class ReportServerStartupTest(unittest.TestCase):
@@ -866,7 +906,7 @@ class ReportServerStartupTest(unittest.TestCase):
                 "report_server.build_configuration",
                 return_value=fixture_configuration(),
             ),
-            patch("report_server.ThreadingHTTPServer", side_effect=refused),
+            patch("report_server.ReportHTTPServer", side_effect=refused),
         ):
             with self.assertRaises(OSError) as raised:
                 main()
