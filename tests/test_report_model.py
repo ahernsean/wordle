@@ -2441,7 +2441,7 @@ class ReportModelTest(unittest.TestCase):
         self._assert_bebop_reads_pending(resolved_group_count=1)
 
     def test_a_word_goes_pending_after_a_spot_check_deletes_a_branch(self):
-        # verify_erd_cache's reverification and wordle.py's "this root
+        # A reverification and wordle.py's "this root
         # contradicts its own cached subtree" both reach the report through a
         # bare ScoreCache.delete of a branch whose parents they cannot name.
         branch_keys, _ = self._solve_bebop_groups()
