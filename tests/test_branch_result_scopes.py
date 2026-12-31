@@ -1337,20 +1337,29 @@ class _FailingConnection:
     wrapping is how the rest of the suite drives a mid-statement failure.
     """
 
-    def __init__(self, real, *, fail_executemany=False, fail_insert_prefix=None):
+    def __init__(self, real, *, fail_executemany=False, fail_insert_prefix=None,
+                 ends_transaction=False):
         self._real = real
         self._fail_executemany = fail_executemany
         self._fail_insert_prefix = fail_insert_prefix
+        # SQLite rolls the transaction back itself on some failures -- a full
+        # disk, an I/O error, an interrupt -- before the error reaches Python.
+        self._ends_transaction = ends_transaction
+
+    def _fail(self):
+        if self._ends_transaction:
+            self._real.execute("ROLLBACK")
+        raise sqlite3.OperationalError("boom")
 
     def executemany(self, sql, *args, **kwargs):
         if self._fail_executemany:
-            raise sqlite3.OperationalError("boom")
+            self._fail()
         return self._real.executemany(sql, *args, **kwargs)
 
     def execute(self, sql, *args, **kwargs):
         prefix = self._fail_insert_prefix
         if prefix is not None and sql.lstrip().startswith(prefix):
-            raise sqlite3.OperationalError("boom")
+            self._fail()
         return self._real.execute(sql, *args, **kwargs)
 
     def __getattr__(self, name):
@@ -1494,6 +1503,45 @@ class ImportRaceTest(_ImportFixture):
             import_cache._copy_table_with_progress(failing, CANONICAL)
         self.assertEqual(
             conn.execute(f"SELECT COUNT(*) FROM main.{CANONICAL}").fetchone()[0], 0)
+
+    def test_a_failure_that_ends_the_batch_itself_is_the_error_reported(self):
+        # The second ROLLBACK would raise "no transaction is active" and hide
+        # the failure that stopped the batch.
+        import import_cache
+        source = self._source("ended_src.sqlite3", "crane", 2.0)
+        target = self._empty_target("ended_tgt.sqlite3")
+        conn = self._attach(target, source)
+
+        failing = _FailingConnection(conn, fail_executemany=True,
+                                     ends_transaction=True)
+        with self.assertRaises(sqlite3.OperationalError) as raised:
+            import_cache._copy_table_with_progress(failing, CANONICAL)
+        self.assertEqual(str(raised.exception), "boom")
+        self.assertFalse(conn.in_transaction)
+        self.assertEqual(
+            conn.execute(f"SELECT COUNT(*) FROM main.{CANONICAL}").fetchone()[0], 0)
+
+    def test_a_failure_that_ends_the_routing_itself_is_the_error_reported(self):
+        import import_cache
+        path = os.path.join(self._dir, "endedlegacy_src.sqlite3")
+        source = ScoreCache(path, WORDS, checkpoint_on_close=False)
+        source._conn.execute(
+            f"INSERT OR REPLACE INTO {CANONICAL} "
+            "(branch_key, policy, answer_list_id, best_guess, best_score, "
+            " updated_at, max_depth, solve_budget) VALUES (?,?,?,'slate',2.5,7,3,3)",
+            (self.key, ERD_ALL, source.answer_list_id))
+        source._conn.execute(f"DROP TABLE {BUDGETED}")
+        source.close()
+        target = self._empty_target("endedlegacy_tgt.sqlite3")
+        conn = self._attach(target, path)
+
+        failing = _FailingConnection(conn, fail_insert_prefix='INSERT OR IGNORE',
+                                     ends_transaction=True)
+        with self.assertRaises(sqlite3.OperationalError) as raised:
+            import_cache._route_legacy_budget_rows(failing)
+        self.assertEqual(str(raised.exception), "boom")
+        self.assertEqual(
+            conn.execute(f"SELECT COUNT(*) FROM main.{BUDGETED}").fetchone()[0], 0)
 
     def test_a_failure_mid_routing_rolls_the_routing_back(self):
         import import_cache
