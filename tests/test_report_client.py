@@ -4108,6 +4108,93 @@ class ReportClientContract:
         self.assertEqual(
             self.page.locator(".grid.leaderboard").count(), 2)
 
+    def _answer_lookups_with(self, standing_fields):
+        """Merge `standing_fields` into every opener lookup's standing."""
+        self.page.evaluate("""fields => {
+          const realFetch = window.fetch.bind(window);
+          window.fetch = (url, options) => realFetch(url, options).then(async response => {
+            if (!String(url).includes('branch_target=')) return response;
+            const report = await response.json();
+            if (report.data.standing) Object.assign(report.data.standing, fields);
+            return new Response(JSON.stringify(report), {
+              status: 200, headers: {'Content-Type': 'application/json'}});
+          });
+        }""", standing_fields)
+
+    _HISTORY = [
+        {"completed_at": 1_789_000_000, "erd_numerator": 360,
+         "erd_denominator": 100, "max_remaining_depth": 5,
+         "telemetry_epochs": [26], "total_guesses_change": None,
+         "max_remaining_depth_change": None},
+        {"completed_at": 1_800_000_000, "erd_numerator": 355,
+         "erd_denominator": 100, "max_remaining_depth": 4,
+         "telemetry_epochs": [27], "total_guesses_change": -5,
+         "max_remaining_depth_change": -1},
+    ]
+
+    def test_a_lookup_lists_each_completion_of_the_opener(self):
+        self.page.locator("[data-kind=leaderboard]").click()
+        self.page.wait_for_selector(".grid.leaderboard > .leaderboard-card")
+        self._answer_lookups_with({"history": self._HISTORY})
+        box = self.page.locator(".opener-lookup-form input")
+        box.fill("salet")
+        box.press("Enter")
+        self.page.wait_for_selector(".leaderboard-card.looked-up")
+        rows = self.page.locator(".opener-lookup-answer .opener-history-row")
+        self.assertEqual(rows.count(), len(self._HISTORY))
+        # The first completion has nothing to differ from; the second does.
+        self.assertNotEqual(rows.nth(0).inner_text(), rows.nth(1).inner_text())
+        self.page.evaluate("() => document.activeElement.blur()")
+        for width in (375, 390, 480, 800, 1200):
+            with self.subTest(width=width):
+                self.page.set_viewport_size({"width": width, "height": 800})
+                scroll_width, client_width = self.page.evaluate(
+                    "() => [document.documentElement.scrollWidth,"
+                    " document.documentElement.clientWidth]")
+                self.assertLessEqual(scroll_width, client_width)
+
+    def test_an_unfinished_opener_still_lists_its_history(self):
+        self.page.locator("[data-kind=leaderboard]").click()
+        self.page.wait_for_selector(".grid.leaderboard > .leaderboard-card")
+        self._answer_lookups_with({
+            "available": False, "state": "pending", "history": self._HISTORY})
+        box = self.page.locator(".opener-lookup-form input")
+        box.fill("salet")
+        box.press("Enter")
+        rows = self.page.locator(".opener-lookup-answer .opener-history-row")
+        rows.first.wait_for()
+        self.assertEqual(rows.count(), len(self._HISTORY))
+        self.assertEqual(
+            self.page.locator(".opener-lookup-answer .leaderboard-card").count(), 0)
+
+    def test_a_lookup_with_no_history_draws_no_history(self):
+        self._look_up_opener("salet")
+        self.page.wait_for_selector(".leaderboard-card.looked-up")
+        self.assertEqual(
+            self.page.locator(".opener-lookup-answer .opener-history").count(), 0)
+
+    def test_the_ranking_counts_changed_openers_only_when_there_are_some(self):
+        self.page.locator("[data-kind=leaderboard]").click()
+        self.page.wait_for_selector(".grid.leaderboard > .leaderboard-card")
+        metrics = self.page.locator("#report h2 + .metrics .metric")
+        unchanged = metrics.count()
+        self.page.evaluate("""() => {
+          const realFetch = window.fetch.bind(window);
+          window.fetch = (url, options) => realFetch(url, options).then(async response => {
+            if (!String(url).includes('/leaderboard') || String(url).includes('branch_target=')) return response;
+            const report = await response.json();
+            report.data.changed_opener_count = 3;
+            report.data.columns.erd_numerator[0] -= 1;
+            return new Response(JSON.stringify(report), {
+              status: 200, headers: {'Content-Type': 'application/json'}});
+          });
+        }""")
+        self.page.evaluate("async () => { await window.__reportClient.fetchReport(); }")
+        self.page.wait_for_function(
+            "n => document.querySelectorAll('#report h2 + .metrics .metric').length > n",
+            arg=unchanged)
+        self.assertEqual(metrics.count(), unchanged + 1)
+
     def test_a_new_lookup_folds_the_neighbours_back(self):
         """Neighbours opened belong to the word they were neighbours of."""
         self._look_up_opener("salet")

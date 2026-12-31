@@ -125,6 +125,10 @@ class TestExportCandidateScores(unittest.TestCase):
         conn.execute(
             "INSERT INTO opener_erd_by_policy VALUES "
             "('crane', 'erd_all', 'x', 3.5, 5, 120, 100)")
+        # Each machine keeps its own record of the openers it finished.
+        conn.execute(
+            "INSERT INTO opener_erd_history VALUES "
+            "('crane', 'erd_all', 'x', 100, 7, 2, 5, 120, '26', 100)")
         conn.commit()
         conn.close()
 
@@ -136,6 +140,7 @@ class TestExportCandidateScores(unittest.TestCase):
         out_conn.close()
         self.assertNotIn("candidate_erd_by_policy", tables)
         self.assertNotIn("opener_erd_by_policy", tables)
+        self.assertNotIn("opener_erd_history", tables)
         self.assertIn("candidate_scores", tables)
 
     def test_since_excludes_rows_not_updated_after_watermark(self):

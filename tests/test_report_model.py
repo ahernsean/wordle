@@ -1170,6 +1170,59 @@ class ReportModelTest(unittest.TestCase):
         self.assertEqual(standing["erd_denominator"], len(answers))
         self.assertEqual(standing["percentile"], 0.0)
 
+    def _record_history(self, sources, answers, opener, completions):
+        cache = ScoreCache(sources.cache_path, answers, checkpoint_on_close=False)
+        try:
+            for completed_at, total_guesses, max_remaining_depth, epochs in (
+                    completions):
+                cache.record_opener_erd_history(
+                    opener, ERD_ALL, completed_at, total_guesses, len(answers),
+                    max_remaining_depth, 2, epochs)
+        finally:
+            cache.close()
+
+    def test_a_standing_carries_each_completion_and_what_changed(self):
+        answers, sources = self._standing_sources()
+        self._store_opener_reductions(sources, answers)
+        self._record_history(sources, answers, "raise",
+                             [(200, 4, 2, (27,)), (100, 5, 3, (25, 26))])
+
+        history = self._standing_for(sources, "raise")["history"]
+
+        self.assertEqual(
+            [(row["completed_at"], row["erd_numerator"],
+              row["erd_denominator"], row["max_remaining_depth"],
+              row["telemetry_epochs"]) for row in history],
+            [(100, 5, 2, 3, [25, 26]), (200, 4, 2, 2, [27])])
+        self.assertEqual([row["total_guesses_change"] for row in history],
+                         [None, -1])
+        self.assertEqual([row["max_remaining_depth_change"] for row in history],
+                         [None, -1])
+
+    def test_an_opener_not_yet_finished_again_still_shows_its_history(self):
+        answers, sources = self._standing_sources()
+        self._store_opener_reductions(sources, answers)
+        self._record_history(sources, answers, "howdy", [(100, 6, 3, (26,))])
+
+        standing = self._standing_for(sources, "howdy")
+
+        self.assertEqual(standing["state"], "pending")
+        self.assertEqual([row["erd_numerator"] for row in standing["history"]],
+                         [6])
+
+    def test_the_ranking_counts_openers_whose_completions_disagree(self):
+        answers, sources = self._standing_sources()
+        self._store_opener_reductions(sources, answers)
+        self._record_history(sources, answers, "raise",
+                             [(100, 5, 3, ()), (200, 4, 3, ())])
+        self._record_history(sources, answers, "crane",
+                             [(100, 3, 2, ()), (200, 3, 2, ())])
+
+        data = collect_report(
+            sources, ReportRequest(report_kind="leaderboard"))["data"]
+
+        self.assertEqual(data["changed_opener_count"], 1)
+
     def test_a_standing_rank_is_the_position_the_ranking_puts_the_word_at(self):
         # Rank is counted in SQL over stored reductions while the ranking is sorted
         # in Python over freshly reduced ones.  Those are two orderings of the

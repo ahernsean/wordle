@@ -36,7 +36,7 @@ from dataclasses import dataclass
 import pattern_matrix as pattern_matrix_module
 from cache_sqlite import ScoreCache, mem_cache_limit
 from hint_cache import open_hint_cache
-from erd_lattice import erd_ge
+from erd_lattice import erd_ge, erd_numerator
 from erd_reduction import reduce_opener
 from wordle_engine import (
     ERD_ALL,
@@ -2187,7 +2187,7 @@ class _BranchWorker:
             self.queue.mark_openers_complete(finished)
 
     def _reduce_and_store_opener(self, opener):
-        """Store `opener`'s ERD and its completion timing; whether it is done."""
+        """Store `opener`'s ERD, its history and its timing; whether it is done."""
         reduction = reduce_opener(
             opener, self.all_answers, self.rcache, self.score_cache, ERD_ALL,
             GAME_GUESSES - 1)
@@ -2204,21 +2204,45 @@ class _BranchWorker:
                 "%s: opener %s is infeasible: %d response groups cannot be "
                 "solved within budget; marking it done with no ERD",
                 self.name, opener, reduction["infeasible_group_count"])
-        else:
+        timing = self.queue.completed_opener_timing(opener)
+        telemetry_epochs = tuple(
+            int(epoch) for epoch in (timing["telemetry_epochs"] or "").split(",")
+            if epoch)
+        if reduction["state"] == "complete":
             self.score_cache.write_opener_erd(
                 opener, ERD_ALL, reduction["erd"],
                 reduction["max_remaining_depth"],
                 reduction["response_group_count"])
-        self._write_completion_timing(opener)
+            self._record_opener_history(
+                opener, reduction, timing, telemetry_epochs)
+        self._write_completion_timing(opener, timing, telemetry_epochs)
         return True
 
-    def _write_completion_timing(self, opener):
-        timing = self.queue.completed_opener_timing(opener)
+    def _record_opener_history(self, opener, reduction, timing,
+                               telemetry_epochs):
+        """Record this completion of `opener` and its exact result.
+
+        The completion is dated by the last finalize among the opener's own
+        branches, which every worker finishing it reads alike.  An opener whose
+        response groups were all solved under other openers has none, and is
+        dated by now.
+        """
+        answer_count = len(self.all_answers)
+        total_guesses = erd_numerator(reduction["erd"], answer_count)
+        if total_guesses is None:
+            raise ValueError(
+                f"opener {opener!r} reduced to ERD {reduction['erd']!r}, which "
+                f"is not a whole number of guesses over {answer_count} answers")
+        completed_at = timing["completed_at"]
+        self.score_cache.record_opener_erd_history(
+            opener, ERD_ALL,
+            int(time.time()) if completed_at is None else completed_at,
+            total_guesses, answer_count, reduction["max_remaining_depth"],
+            reduction["response_group_count"], telemetry_epochs)
+
+    def _write_completion_timing(self, opener, timing, telemetry_epochs):
         if timing["completed_at"] is None:
             return
-        telemetry_epochs = tuple(
-            int(epoch) for epoch in (timing["telemetry_epochs"] or "").split(",")
-            if epoch)
         self.score_cache.write_completed_opener_summary(
             opener, ERD_ALL, timing["completed_at"],
             (timing["completed_at"] - timing["first_created_at"]) * 1000,

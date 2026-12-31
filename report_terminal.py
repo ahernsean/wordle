@@ -1988,6 +1988,37 @@ def _render_opener_sections(report, width, display_order):
     return [("header", header), ("opener_rows", lines)]
 
 
+def opener_history_change_text(row):
+    """What one completion changed from the one before it."""
+    total_change = row["total_guesses_change"]
+    depth_change = row["max_remaining_depth_change"]
+    if total_change is None:
+        return "first"
+    parts = []
+    if total_change:
+        parts.append(f"{total_change:+,} "
+                     + ("guess" if abs(total_change) == 1 else "guesses"))
+    if depth_change:
+        parts.append(f"worst case {depth_change:+d}")
+    return ", ".join(parts) or "unchanged"
+
+
+def _render_opener_history_lines(history, width):
+    """Each recorded completion of one opener, oldest first."""
+    if not history:
+        return []
+    rows = [f"  {'Completed':<16}  {'ERD':<22}  Worst  Change"]
+    for row in history:
+        numerator, denominator = row["erd_numerator"], row["erd_denominator"]
+        erd_text = (f"{numerator / denominator:.3f} = "
+                    f"{numerator:,}/{denominator:,}")
+        rows.append(_fit(
+            f"  {_timestamp_text(row['completed_at']):<16}  {erd_text:<22}  "
+            f"{row['max_remaining_depth']:>5}  "
+            f"{opener_history_change_text(row)}", width))
+    return ["", _fit("History", width)] + rows
+
+
 def _render_standing_lines(standing, width):
     """Where one opener stands, and the openers either side of it.
 
@@ -2005,7 +2036,9 @@ def _render_standing_lines(standing, width):
                  if ranked_total else "")
         return [_fit(
             f"{word} has no complete tree yet "
-            f"({standing.get('state')}){field}", width)]
+            f"({standing.get('state')}){field}", width)] + (
+                _render_opener_history_lines(
+                    standing.get("history") or [], width))
     rank, ranked_total = standing["rank"], standing["ranked_total"]
     numerator = standing["erd_numerator"]
     denominator = standing["erd_denominator"]
@@ -2027,7 +2060,8 @@ def _render_standing_lines(standing, width):
             f"{erd_texts[index]:<{erd_width}}  {row['max_remaining_depth']}",
             width,
         ))
-    return lines + [""] + rows
+    return lines + [""] + rows + _render_opener_history_lines(
+        standing.get("history") or [], width)
 
 
 def _render_leaderboard_detail_sections(report, width, detail, standing):
@@ -2072,18 +2106,23 @@ def _render_leaderboard_sections(report, width):
     counts = data["counts"]
     header = _semantic_header(
         report,
-        f"Opener leaderboard  candidates={data['candidate_count']}",
+        f"Opener leaderboard  candidates={data['candidate_count']:,}",
         width,
     )
     summary = [
         "Ranked by ERD",
         _fit(
-            f"  complete {counts['complete']}  "
-            f"pending {counts['pending']}  "
-            f"(showing {len(leaderboard_rows(data))} of {data['total_rows']})",
+            f"  complete {counts['complete']:,}  "
+            f"pending {counts['pending']:,}  "
+            f"(showing {len(leaderboard_rows(data)):,} of {data['total_rows']:,})",
             width,
         ),
     ]
+    changed_opener_count = data.get("changed_opener_count") or 0
+    if changed_opener_count:
+        summary.append(_fit(
+            f"  {count_noun(changed_opener_count, 'opener')} changed result "
+            "between completions", width))
     ranked = leaderboard_rows(data)
     erd_texts, erd_width = _leaderboard_erd_cells(ranked)
     rows = [f"Rank  Opener   {'ERD':<{erd_width}}  Worst-case guesses"]
