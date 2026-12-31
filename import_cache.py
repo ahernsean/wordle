@@ -627,9 +627,11 @@ def main():  # pragma: no cover
     if not args.dry_run:
         _bootstrap_target_schema(args.target)
 
-    _set_screen_kept_awake(True)
     conn = sqlite3.connect(args.target, timeout=30.0, isolation_level=None)
     try:
+        # Inside the try, so the finally that restores auto-lock covers every
+        # way out once it is held off.
+        _set_screen_kept_awake(True)
         conn.execute('PRAGMA journal_mode=WAL')
         conn.execute(f"ATTACH DATABASE '{args.source}' AS src")
 
