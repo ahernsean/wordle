@@ -273,6 +273,10 @@
     .opener-lookup-answer { margin-top:.6rem; }
     .opener-lookup-position { display:flex; flex-wrap:wrap; align-items:baseline; gap:.35rem .6rem; margin-bottom:.5rem; font-size:1.05rem; }
     .opener-lookup-position .dim { font-size:.85rem; }
+    .opener-history { margin:.6rem 0; }
+    .opener-history h3 { margin:.2rem 0 .3rem; font-size:.95rem; }
+    .opener-history ol { margin:0; padding-left:1.2rem; }
+    .opener-history li { margin:.15rem 0; overflow-wrap:anywhere; }
     /* The looked-up opener is a row of its own neighbourhood, so it is marked
        in place rather than repeated above it, and in the ranking too when it
        is on the page shown. */
@@ -2806,9 +2810,40 @@
       if(index>=0)return Math.floor(index/LEADERBOARD_PAGE_ROWS)+1;
       return anchor.erd_numerator>after.range.to?after.pageCount:null;
     }
+    // What one completion of an opener changed from the one before it: total
+    // guesses across every answer's game, and the worst-case line.
+    function openerHistoryChangeText(row){
+      const total=row.total_guesses_change,depth=row.max_remaining_depth_change;
+      if(total===null||total===undefined)return "first";
+      const signed=value=>(value>0?"+":"\u2212")+numText(Math.abs(value));
+      const parts=[];
+      if(total)parts.push(signed(total)+"\u00a0"+(Math.abs(total)===1?"guess":"guesses"));
+      if(depth)parts.push("worst case\u00a0"+signed(depth));
+      return parts.join(", ")||"unchanged";
+    }
+    // Each recorded completion of the looked-up opener, oldest first, or null
+    // when it has none.
+    function openerHistoryList(history){
+      if(!Array.isArray(history)||!history.length)return null;
+      const list=element("ol","opener-history-rows");
+      history.forEach(row=>{
+        const item=element("li","opener-history-row");
+        item.append(
+          new Date(row.completed_at*1000).toLocaleString("en-GB",{dateStyle:"medium",timeStyle:"short"}).replace(/ /g,"\u00a0"),
+          " · ERD\u00a0"+fixed(row.erd_numerator/row.erd_denominator,3)
+            +"\u00a0= "+numText(row.erd_numerator)+"/"+numText(row.erd_denominator),
+          " · worst case\u00a0"+numText(row.max_remaining_depth),
+          " · "+openerHistoryChangeText(row));
+        list.append(item);
+      });
+      const section=element("section","opener-history");
+      section.append(element("h3","","History"),list);
+      return section;
+    }
     function renderLeaderboard(report,previous,state){
       const data=report.data,fragment=document.createDocumentFragment(),counts=data.counts||{},metrics=element("div","metrics");
       metrics.append(metric("complete",counts.complete),metric("pending",counts.pending),metric("candidates",data.candidate_count));
+      if(data.changed_opener_count)metrics.append(metric("changed",data.changed_opener_count));
       fragment.append(element("h2","","Opener leaderboard"),metrics);
       const rows=leaderboardRows(data);
       const maximumResponseGroupCount=data.maximum_response_group_count||data.response_pattern_count||243;
@@ -3324,6 +3359,7 @@
         markLookedUpOpener(byId("report"));
         if(!openerStanding){answer.replaceChildren();return;}
         const standing=openerStanding,word=String(standing.word||"").toUpperCase();
+        const history=openerHistoryList(standing.history);
         if(!standing.available){
           answer.replaceChildren(element("p","empty",
             standing.state==="absent"
@@ -3332,6 +3368,7 @@
                 +(standing.ranked_total
                   ?" · "+numText(standing.ranked_total)+" openers ranked so far"
                   :"")));
+          if(history)answer.append(history);
           return;
         }
         const position=element("div","opener-lookup-position");
@@ -3368,6 +3405,7 @@
           grid.append(card);
         });
         answer.replaceChildren(heading,position,grid);
+        if(history)answer.append(history);
       };
       input.addEventListener("input",()=>{openerLookupText=input.value;});
       form.addEventListener("submit",event=>{
@@ -3780,11 +3818,14 @@
       else scrollTo(readingPosition.left,readingPosition.top);
     }
     function leaderboardRowsChanged(report,previousReport){
-      const shape=data=>({columns:data.columns,rows:data.rows,total_rows:data.total_rows});
+      // The changed count is drawn only when it is above zero, so its arrival
+      // or departure adds or removes a metric, which a refresh cannot do.
+      const shape=data=>({columns:data.columns,rows:data.rows,total_rows:data.total_rows,
+        changed_shown:Boolean(data.changed_opener_count)});
       return JSON.stringify(semanticProjection(shape(report.data)))!==JSON.stringify(semanticProjection(shape(previousReport.data)));
     }
     function refreshLeaderboardMetrics(report){
-      const counts=report.data.counts||{},values=[counts.complete,counts.pending,report.data.candidate_count];
+      const counts=report.data.counts||{},values=[counts.complete,counts.pending,report.data.candidate_count,report.data.changed_opener_count];
       byId("report").querySelectorAll("h2 + .metrics .metric strong").forEach((node,index)=>{node.textContent=valueOrDash(values[index]);});
     }
     // Settle an owed render.  The report is redrawn as its own predecessor

@@ -81,6 +81,51 @@ class ReconcileOpenerERDsTest(unittest.TestCase):
         self.assertEqual(self._stored(), {"crane"})
         self.assertEqual(self._state("crane"), "complete")
 
+    def _history(self, opener):
+        cache = ScoreCache(self.cache_path, ANSWERS, checkpoint_on_close=False)
+        try:
+            return cache.opener_erd_history(ERD_ALL, opener)
+        finally:
+            cache.close()
+
+    def test_an_opener_it_finishes_records_its_completion(self):
+        with mock.patch("erd_queue.time.time", return_value=1_000):
+            self._finish_branches_of("crane", flip=False)
+
+        self._run()
+
+        [completion] = self._history("crane")
+        self.assertEqual(completion["completed_at"], 1_000)
+        self.assertEqual(completion["answer_count"], len(ANSWERS))
+        self.assertEqual(self._state("crane"), "complete")
+
+    def test_a_finish_that_stored_only_its_erd_is_completed_by_the_next_run(self):
+        with mock.patch("erd_queue.time.time", return_value=1_000):
+            self._finish_branches_of("crane", flip=False)
+        with mock.patch.object(
+                ScoreCache, "record_opener_erd_history",
+                side_effect=__import__("sqlite3").OperationalError("disk I/O error")):
+            with self.assertRaises(SystemExit):
+                self._run()
+        self.assertEqual(self._stored(), {"crane"})
+        self.assertNotEqual(self._state("crane"), "complete")
+
+        self._run()
+
+        self.assertEqual([row["completed_at"] for row in self._history("crane")],
+                         [1_000])
+        self.assertEqual(self._state("crane"), "complete")
+
+    def test_an_opener_long_done_with_no_finalize_is_dated_by_its_request(self):
+        with mock.patch("erd_queue.time.time", return_value=1_000):
+            self._finish_branches_of("crane", flip=True)
+
+        self._run()
+
+        self.assertEqual(self._stored(), {"crane"})
+        self.assertEqual([row["completed_at"] for row in self._history("crane")],
+                         [1_000])
+
     def test_an_opener_that_already_has_its_erd_is_left_alone(self):
         self._finish_branches_of("crane", flip=True)
         self._run()

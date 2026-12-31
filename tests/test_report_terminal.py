@@ -620,6 +620,62 @@ class OverviewRendererTest(unittest.TestCase):
         self.assertIn("HOWDY has no complete tree yet (pending)", output)
         self.assertIn("958 openers ranked so far", output)
 
+    @staticmethod
+    def _history_row(completed_at, numerator, depth, total_change, depth_change):
+        return {"completed_at": completed_at, "erd_numerator": numerator,
+                "erd_denominator": 3209, "max_remaining_depth": depth,
+                "telemetry_epochs": [26], "total_guesses_change": total_change,
+                "max_remaining_depth_change": depth_change}
+
+    def test_each_completion_is_one_row_of_the_opener_history(self):
+        history = [self._history_row(100, 11412, 6, None, None),
+                   self._history_row(200, 11407, 5, -5, -1)]
+        complete = {
+            "word": "tarse", "available": True, "state": "complete",
+            "word_is_answer": False, "erd_numerator": 11407,
+            "erd_denominator": 3209, "max_remaining_depth": 5,
+            "rank": 1, "ranked_total": 958, "percentile": 99.9, "position": 0,
+            "neighbourhood": {
+                "word_width": 5, "words": "tarse", "erd_denominator": 3209,
+                "erd_numerator": [11407], "max_remaining_depth": [5],
+                "first_rank": 1, "word_is_answer_bitmap": "AA==",
+            },
+            "history": history,
+        }
+        pending = {"word": "tarse", "available": False, "state": "pending",
+                   "ranked_total": 958, "history": history}
+        for standing in (complete, pending):
+            with self.subTest(state=standing["state"]):
+                lines = report_terminal._render_standing_lines(standing, 100)
+                history_rows = report_terminal._render_opener_history_lines(
+                    history, 100)
+                self.assertEqual(lines[-len(history_rows):], history_rows)
+                # A blank line, the heading, the column labels, then a row
+                # per completion.
+                self.assertEqual(len(history_rows), 3 + len(history))
+
+    def test_an_opener_with_no_history_renders_no_history_rows(self):
+        self.assertEqual(report_terminal._render_opener_history_lines([], 100), [])
+        report = self._standing_report({
+            "word": "howdy", "available": False, "state": "pending",
+            "ranked_total": 958, "history": []})
+        self.assertIsInstance(render_report(report, width=100), str)
+
+    def test_a_completion_names_what_changed_from_the_one_before(self):
+        change = report_terminal.opener_history_change_text
+        first = change(self._history_row(100, 11412, 6, None, None))
+        unchanged = change(self._history_row(200, 11412, 6, 0, 0))
+        fewer = change(self._history_row(200, 11407, 6, -5, 0))
+        shallower = change(self._history_row(200, 11412, 5, 0, -1))
+        both = change(self._history_row(200, 11407, 5, -5, -1))
+        # Each kind of change reads differently, and a change in both carries
+        # each of its parts.
+        self.assertEqual(len({first, unchanged, fewer, shallower, both}), 5)
+        self.assertIn(fewer, both)
+        self.assertIn(shallower, both)
+        self.assertIn("-5", fewer)
+        self.assertIn("+3", change(self._history_row(200, 11415, 6, 3, 0)))
+
     def test_leaderboard_standing_for_an_absent_word_says_it_is_not_a_candidate(self):
         # Distinct from unfinished: no sweep will ever reach this word, so
         # answering "not yet" would leave a reader waiting for nothing.
