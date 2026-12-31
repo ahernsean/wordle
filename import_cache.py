@@ -154,6 +154,18 @@ def _bootstrap_target_schema(target_path: str) -> None:
     ScoreCache(target_path, load_word_list(ANSWER_FILE)).close()
 
 
+def _rollback_if_open(conn) -> None:
+    """Roll back the write transaction a failed statement left open, if any.
+
+    Some failures end the transaction themselves: SQLite rolls it back on a
+    full disk, an I/O error, or an interrupt.  A second ROLLBACK then raises
+    "cannot rollback - no transaction is active", and that error, not the
+    one that stopped the batch, is what reaches the reader.
+    """
+    if conn.in_transaction:
+        conn.execute('ROLLBACK')
+
+
 def _merge_table(conn, table: str) -> int:
     """Merge src.table into main.table, returning rows inserted/upgraded.
 
@@ -342,7 +354,7 @@ def _route_legacy_budget_rows(conn) -> int:
     except ImportConflict:
         raise
     except Exception:
-        conn.execute('ROLLBACK')
+        _rollback_if_open(conn)
         raise
     conn.execute('COMMIT')
     return conn.total_changes - before
@@ -538,7 +550,7 @@ def _copy_table_with_progress(conn, table) -> int:
         except ImportConflict:
             raise
         except Exception:
-            conn.execute('ROLLBACK')
+            _rollback_if_open(conn)
             raise
         inserted += conn.total_changes - before
         scanned += len(rows)
