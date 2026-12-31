@@ -1516,9 +1516,13 @@ def cmd_reconcile_opener_erds(args):
     try:
         response_cache = ResponseCache(answers, cache)
         ready = set(queue.openers_ready_to_complete())
+        # A ready opener is owed its finish whether or not its ERD is stored:
+        # a finish that stored the ERD and then failed left the rest undone,
+        # and finishing again is harmless, since the reduction replaces its row
+        # with the same values and the same completion records nothing new.
         owing = sorted(
-            (set(queue.completed_opener_names()) | ready)
-            - cache.opener_names_with_erd(ERD_ALL))
+            (set(queue.completed_opener_names())
+             - cache.opener_names_with_erd(ERD_ALL)) | ready)
         stored, infeasible, pending, failed, finished = [], [], [], [], []
         for opener in owing:
             reduction = reduce_opener(
