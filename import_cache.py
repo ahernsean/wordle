@@ -70,6 +70,11 @@ import sys
 import time
 from collections import deque
 
+try:
+    import console  # Pythonista
+except ImportError:
+    console = None
+
 from cache_sqlite import (EXACT_SCORE_TOLERANCE, ScoreCache,
                           branch_reference, exact_results_agree)
 from wordle_engine import load_word_list
@@ -152,6 +157,18 @@ def _bootstrap_target_schema(target_path: str) -> None:
     already-current target.
     """
     ScoreCache(target_path, load_word_list(ANSWER_FILE)).close()
+
+
+def _set_screen_kept_awake(awake: bool) -> None:
+    """Hold off the phone's auto-lock while `awake`, under Pythonista.
+
+    iOS suspends Pythonista when the screen locks, which stops a merge that
+    runs for minutes.  Auto-lock is all this holds off: locking the phone by
+    hand, or leaving Pythonista, still suspends it.  Elsewhere there is no
+    screen to keep awake.
+    """
+    if console is not None:
+        console.set_idle_timer_disabled(awake)
 
 
 def _rollback_if_open(conn) -> None:
@@ -610,6 +627,7 @@ def main():  # pragma: no cover
     if not args.dry_run:
         _bootstrap_target_schema(args.target)
 
+    _set_screen_kept_awake(True)
     conn = sqlite3.connect(args.target, timeout=30.0, isolation_level=None)
     try:
         conn.execute('PRAGMA journal_mode=WAL')
@@ -711,6 +729,7 @@ def main():  # pragma: no cover
         except Exception:
             pass
         conn.close()
+        _set_screen_kept_awake(False)
         if args.dry_run and not target_existed:
             # Connecting created an empty shell where no target existed;
             # a dry run must leave no trace.

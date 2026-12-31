@@ -35,6 +35,23 @@ class _TmpDB(unittest.TestCase):
         return ScoreCache(self.path(name), WORDS)
 
 
+class TestScreenKeptAwake(unittest.TestCase):
+    """A merge holds off the phone's auto-lock, which would suspend it."""
+
+    def test_pythonista_auto_lock_follows_the_request(self):
+        console = mock.Mock()
+        with mock.patch.object(import_cache, "console", console):
+            import_cache._set_screen_kept_awake(True)
+            import_cache._set_screen_kept_awake(False)
+        self.assertEqual(console.set_idle_timer_disabled.call_args_list,
+                         [mock.call(True), mock.call(False)])
+
+    def test_without_pythonista_there_is_nothing_to_hold_off(self):
+        with mock.patch.object(import_cache, "console", None):
+            import_cache._set_screen_kept_awake(True)
+            import_cache._set_screen_kept_awake(False)
+
+
 class TestFmtEta(unittest.TestCase):
     def test_seconds_only(self):
         self.assertEqual(import_cache._fmt_eta(45), "45s")
