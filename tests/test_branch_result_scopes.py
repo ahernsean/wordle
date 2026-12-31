@@ -14,7 +14,7 @@ import sqlite3
 import tempfile
 import threading
 import unittest
-from contextlib import redirect_stderr
+from contextlib import redirect_stderr, redirect_stdout
 from unittest import mock
 
 import import_cache
@@ -1162,6 +1162,57 @@ class ImportConflictTest(_CacheTest):
             "SELECT name FROM src.sqlite_master WHERE type='table'")}
         self.assertEqual(
             import_cache._conflicting_exact_results(conn, src_tables), [])
+
+    def _paired_caches(self, count, disagreeing):
+        """Target and source holding `count` shared branches; the source
+        disagrees on the ones whose index is in `disagreeing`, counted in key
+        order."""
+        branches = sorted(
+            ScoreCache.encode_subset(WORDS[:2] + [f"aaa{index}a"])
+            for index in range(count))
+        target_cache = self.cache("paged_t.sqlite3")
+        source_cache = self.cache("paged_s.sqlite3")
+        for index, branch in enumerate(branches):
+            target_cache.write(branch, ERD_ALL, "crane", 2.0, max_depth=3)
+            source_cache.write(branch, ERD_ALL,
+                               "slate" if index in disagreeing else "crane",
+                               2.5 if index in disagreeing else 2.0,
+                               max_depth=3)
+        target_cache.close()
+        source_cache.close()
+        conn = self._attached(os.path.join(self._dir, "paged_t.sqlite3"),
+                              os.path.join(self._dir, "paged_s.sqlite3"))
+        src_tables = {row[0] for row in conn.execute(
+            "SELECT name FROM src.sqlite_master WHERE type='table'")}
+        return conn, src_tables, branches
+
+    def test_a_conflict_on_the_last_page_is_found(self):
+        import import_cache
+        conn, src_tables, branches = self._paired_caches(5, disagreeing={4})
+        with mock.patch.object(import_cache, "BATCH", 2), \
+                redirect_stdout(io.StringIO()):
+            conflicts = import_cache._conflicting_exact_results(conn, src_tables)
+        self.assertEqual([conflict[1] for conflict in conflicts],
+                         [branch_reference(branches[4])])
+
+    def test_conflicts_on_separate_pages_are_all_found_up_to_the_limit(self):
+        import import_cache
+        conn, src_tables, _ = self._paired_caches(6, disagreeing={0, 2, 5})
+        with mock.patch.object(import_cache, "BATCH", 1), \
+                redirect_stdout(io.StringIO()):
+            self.assertEqual(len(import_cache._conflicting_exact_results(
+                conn, src_tables)), 3)
+            self.assertEqual(len(import_cache._conflicting_exact_results(
+                conn, src_tables, limit=2)), 2)
+
+    def test_the_check_shows_progress_while_it_runs(self):
+        import import_cache
+        conn, src_tables, _ = self._paired_caches(3, disagreeing=set())
+        output = io.StringIO()
+        with mock.patch.object(import_cache, "BATCH", 1), \
+                redirect_stdout(output):
+            import_cache._conflicting_exact_results(conn, src_tables)
+        self.assertTrue(output.getvalue().strip())
 
     def test_the_conflict_report_is_bounded(self):
         import import_cache
