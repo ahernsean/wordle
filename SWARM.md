@@ -918,8 +918,8 @@ count is a floor rather than a measurement.
 
 `--repair` writes each reduced depth back, and only that column.  A `best_score`
 that disagrees with its own reduction is counted but never rewritten — a wrong ERD
-may mean `best_guess` is no longer the argmin, which only a re-search
-(`verify_erd_cache.py`) settles.
+may mean `best_guess` is no longer the argmin, which only an exact re-solve
+of the branch from a clean cache settles.
 
 The two directions are not repaired alike.  Raising a depth only withdraws
 reuse, so it is always applied.  Lowering one widens the budget range the row

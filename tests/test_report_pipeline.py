@@ -32,6 +32,7 @@ from report_model import (
     collect_report,
     parse_report_branch_target,
 )
+import report_terminal
 from report_terminal import render_report
 from wordle_engine import ERD_ALL
 
@@ -193,6 +194,26 @@ class ReportPipelineTest(unittest.TestCase):
         ))
         self.assertEqual(report["report_kind"], "word")
         self.assertIn("SALET*", text)
+
+    def test_word_progress_renders_when_the_queue_cannot_be_opened(self):
+        unreadable = ReportOpeners(
+            queue_path=os.path.join(self.temporary_directory.name,
+                                    "missing", "queue.sqlite3"),
+            cache_path=self.cache_path,
+            answer_list_path=self.answer_list_path,
+            candidate_list_path=self.candidate_list_path,
+            telemetry_path=self.telemetry_path,
+        )
+        report = collect_report(unreadable, ReportRequest(
+            report_kind="word_progress",
+            branch_target=parse_report_branch_target("salet"),
+        ))
+        self.assertFalse(report["sources"]["queue"]["ok"])
+        self.assertIsNotNone(report["sources"]["queue"]["error"])
+        sections = report_terminal._report_sections(
+            report, None, False, 120, display_order=None)
+        self.assertEqual([name for name, _ in sections], ["header"])
+        self.assertIsInstance(render_report(report), str)
 
     def test_branch_report_renders_with_its_queued_spine(self):
         report, text = self._render(ReportRequest(

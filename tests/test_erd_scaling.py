@@ -24,7 +24,8 @@ Three checks:
 4. Solve-dominated strong scaling (fork only): 1 vs 4 swarm_workers over
    trap-family branches heavy enough that solving dominates coordination,
    with adaptive decomposition ON and a seeded cost model — the production
-   configuration.  Asserts a real speedup; documented on
+   configuration.  Asserts that both legs drain to a correct result; the
+   speedup is recorded for the CI summary, not asserted (#296).  Documented on
    TestSolveDominatedStrongScaling.
 """
 import json
