@@ -81,6 +81,32 @@ class ReconcileOpenerERDsTest(unittest.TestCase):
         self.assertEqual(self._stored(), {"crane"})
         self.assertEqual(self._state("crane"), "complete")
 
+    def _history(self, opener):
+        cache = ScoreCache(self.cache_path, ANSWERS, checkpoint_on_close=False)
+        try:
+            return cache.opener_erd_history(ERD_ALL, opener)
+        finally:
+            cache.close()
+
+    def test_an_opener_it_finishes_records_its_completion(self):
+        with mock.patch("erd_queue.time.time", return_value=1_000):
+            self._finish_branches_of("crane", flip=False)
+
+        self._run()
+
+        [completion] = self._history("crane")
+        self.assertEqual(completion["completed_at"], 1_000)
+        self.assertEqual(completion["answer_count"], len(ANSWERS))
+        self.assertEqual(self._state("crane"), "complete")
+
+    def test_an_opener_long_done_with_no_date_gets_its_erd_but_no_history(self):
+        self._finish_branches_of("crane", flip=True)
+
+        self._run()
+
+        self.assertEqual(self._stored(), {"crane"})
+        self.assertEqual(self._history("crane"), [])
+
     def test_an_opener_that_already_has_its_erd_is_left_alone(self):
         self._finish_branches_of("crane", flip=True)
         self._run()

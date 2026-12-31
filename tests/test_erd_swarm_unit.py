@@ -3555,6 +3555,8 @@ class TestCompletingOpeners(unittest.TestCase):
         worker = _bare_worker()
         worker.name = "worker-0"
         worker.queue.completed_opener_timing.return_value = dict(_TIMING)
+        # The request is made before any of its branches finalizes.
+        worker.queue.unfinished_opener_requested_at.return_value = 90
         patcher = mock.patch.object(
             erd_swarm, "reduce_opener", return_value=reduction)
         self.reduce_opener = patcher.start()
@@ -3631,17 +3633,30 @@ class TestCompletingOpeners(unittest.TestCase):
             [mock.call("salet", erd_swarm.ERD_ALL, 4_000, 17, len(BRANCH),
                        6, 2, ())] * 2)
 
-    def test_an_opener_with_nothing_to_date_it_by_is_not_done(self):
+    def test_a_finalize_from_an_earlier_request_does_not_date_this_one(self):
+        # Telemetry keeps every epoch, so an opener queued again can find its
+        # previous request's last finalize; this completion is the new one.
+        worker = self._worker(_reduction("complete"))
+        worker.queue.unfinished_opener_requested_at.return_value = 500
+
+        worker._complete_openers(["salet"])
+
+        worker.score_cache.record_opener_erd_history.assert_called_once_with(
+            "salet", erd_swarm.ERD_ALL, 500, 17, len(BRANCH), 6, 2, (3,))
+
+    def test_an_opener_with_nothing_to_date_it_by_is_done_without_history(self):
+        # Another worker marked the request done first, and no branch of its
+        # own was finalized: there is no completion time to record.
         worker = self._worker(_reduction("complete"))
         worker.queue.completed_opener_timing.return_value = {
             **_TIMING, "completed_at": None}
         worker.queue.unfinished_opener_requested_at.return_value = None
 
-        with self.assertLogs("wordle", level="ERROR"):
-            worker._complete_openers(["salet"])
+        worker._complete_openers(["salet"])
 
+        worker.score_cache.write_opener_erd.assert_called_once()
         worker.score_cache.record_opener_erd_history.assert_not_called()
-        worker.queue.mark_openers_complete.assert_not_called()
+        worker.queue.mark_openers_complete.assert_called_once_with(["salet"])
 
     def test_an_erd_off_its_answer_lattice_leaves_the_opener_not_done(self):
         worker = self._worker(_reduction("complete", erd=3.5))

@@ -651,10 +651,15 @@ already carries, and each machine's swarm stores its own.
 
 **Each completion is also kept, and never replaced.**  `opener_erd_by_policy`
 holds an opener's result as it stands now, and is replaced whenever the opener
-is solved again.  `opener_erd_history` holds one row per completion, written by
-the same worker in the same step, before the opener is marked done: the exact
+is solved again.  `opener_erd_history` holds one row per completion, written in
+the step that stores the ERD, before the opener is marked done.  That step is
+`erd_swarm.store_finished_opener`, and both a worker and `reconcile-opener-erds`
+finish an opener through it, so neither can mark one done without the record.
+Each row holds the exact
 total guesses over the answer count (unreduced, so a difference of one is one
-guess across every answer's game), the worst case, and when.  That is how a
+guess across every answer's game), the worst case, and when: the last finalize
+among the opener's own branches made since its current request, or the request
+itself when there is none.  That is how a
 second sweep says whether an opener's result changed, and by how much.  A
 completion is keyed by its time, so two workers recording one completion agree
 and the second changes nothing; the same completion with another result raises

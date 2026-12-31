@@ -967,6 +967,66 @@ class _HeartbeatBranchHistory:
             self.started_at = int(now)
 
 
+def opener_completion_time(queue, opener, timing):
+    """When this completion of `opener` happened, read alike by every observer.
+
+    It is the last finalize among the opener's own branches, provided that
+    finalize belongs to the current request: telemetry keeps every epoch, so
+    an opener queued again can find an earlier request's branches there.  One
+    whose response groups were all solved under other openers has none of its
+    own, and is dated by its request.  Every worker finishing the opener, and
+    every retry, reads the same value.  None for an opener already marked done
+    with no finalize recorded, which has nothing left to date it by.
+    """
+    finalized_at = timing["completed_at"]
+    requested_at = queue.unfinished_opener_requested_at(opener)
+    if requested_at is None:
+        return finalized_at
+    if finalized_at is None or finalized_at < requested_at:
+        return requested_at
+    return finalized_at
+
+
+def store_finished_opener(queue, score_cache, opener, reduction, answer_count):
+    """Store a finished opener's ERD, its completion and its timing.
+
+    Every path that finishes an opener comes through here before marking it
+    done -- a worker resolving its last branch, and `reconcile-opener-erds`
+    finishing one a worker did not -- so none of them can leave an opener done
+    without the record of its result.  An ERD that is not a whole number of
+    guesses over `answer_count` is refused before anything is written: an
+    exact ERD always is one.
+    """
+    timing = queue.completed_opener_timing(opener)
+    telemetry_epochs = tuple(
+        int(epoch) for epoch in (timing["telemetry_epochs"] or "").split(",")
+        if epoch)
+    if reduction["state"] == "complete":
+        total_guesses = erd_numerator(reduction["erd"], answer_count)
+        if total_guesses is None:
+            raise ValueError(
+                f"opener {opener!r} reduced to ERD {reduction['erd']!r}, which "
+                f"is not a whole number of guesses over {answer_count} answers")
+        score_cache.write_opener_erd(
+            opener, ERD_ALL, reduction["erd"],
+            reduction["max_remaining_depth"],
+            reduction["response_group_count"])
+        completed_at = opener_completion_time(queue, opener, timing)
+        if completed_at is not None:
+            score_cache.record_opener_erd_history(
+                opener, ERD_ALL, completed_at, total_guesses, answer_count,
+                reduction["max_remaining_depth"],
+                reduction["response_group_count"], telemetry_epochs)
+    if timing["completed_at"] is not None:
+        score_cache.write_completed_opener_summary(
+            opener, ERD_ALL, timing["completed_at"],
+            (timing["completed_at"] - timing["first_created_at"]) * 1000,
+            timing["worker_time_millis"] or 0, telemetry_epochs,
+            search_node_count=timing["search_node_count"],
+            evaluation_time_millis=timing["evaluation_time_millis"],
+            coordination_time_millis=timing["coordination_time_millis"])
+
+
 class _BranchWorker:
     """One worker process's state and operations on branches and candidates."""
 
@@ -2204,58 +2264,9 @@ class _BranchWorker:
                 "%s: opener %s is infeasible: %d response groups cannot be "
                 "solved within budget; marking it done with no ERD",
                 self.name, opener, reduction["infeasible_group_count"])
-        timing = self.queue.completed_opener_timing(opener)
-        telemetry_epochs = tuple(
-            int(epoch) for epoch in (timing["telemetry_epochs"] or "").split(",")
-            if epoch)
-        if reduction["state"] == "complete":
-            self.score_cache.write_opener_erd(
-                opener, ERD_ALL, reduction["erd"],
-                reduction["max_remaining_depth"],
-                reduction["response_group_count"])
-            self._record_opener_history(
-                opener, reduction, timing, telemetry_epochs)
-        self._write_completion_timing(opener, timing, telemetry_epochs)
+        store_finished_opener(self.queue, self.score_cache, opener, reduction,
+                              len(self.all_answers))
         return True
-
-    def _record_opener_history(self, opener, reduction, timing,
-                               telemetry_epochs):
-        """Record this completion of `opener` and its exact result.
-
-        The completion is dated by the last finalize among the opener's own
-        branches, which every worker finishing it reads alike.  An opener whose
-        response groups were all solved under other openers has none, and is
-        dated by its unfinished request instead, which a retry and a second
-        worker read alike too.
-        """
-        answer_count = len(self.all_answers)
-        total_guesses = erd_numerator(reduction["erd"], answer_count)
-        if total_guesses is None:
-            raise ValueError(
-                f"opener {opener!r} reduced to ERD {reduction['erd']!r}, which "
-                f"is not a whole number of guesses over {answer_count} answers")
-        completed_at = timing["completed_at"]
-        if completed_at is None:
-            completed_at = self.queue.unfinished_opener_requested_at(opener)
-        if completed_at is None:
-            raise ValueError(
-                f"opener {opener!r} has no finalized branch and no unfinished "
-                f"request to date its completion by")
-        self.score_cache.record_opener_erd_history(
-            opener, ERD_ALL, completed_at,
-            total_guesses, answer_count, reduction["max_remaining_depth"],
-            reduction["response_group_count"], telemetry_epochs)
-
-    def _write_completion_timing(self, opener, timing, telemetry_epochs):
-        if timing["completed_at"] is None:
-            return
-        self.score_cache.write_completed_opener_summary(
-            opener, ERD_ALL, timing["completed_at"],
-            (timing["completed_at"] - timing["first_created_at"]) * 1000,
-            timing["worker_time_millis"] or 0, telemetry_epochs,
-            search_node_count=timing["search_node_count"],
-            evaluation_time_millis=timing["evaluation_time_millis"],
-            coordination_time_millis=timing["coordination_time_millis"])
 
     def _finish_bundle(self, branch_key, bundle_id, nodes_at_start, wall_t0,
                        censored):

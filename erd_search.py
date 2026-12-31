@@ -92,7 +92,7 @@ import sys
 import time
 from datetime import datetime
 
-from cache_sqlite import ScoreCache
+from cache_sqlite import OpenerHistoryConflict, ScoreCache
 from hint_cache import HintCacheError, open_hint_cache
 from report_model import (
     BRANCH_STATUSES,
@@ -1500,7 +1500,10 @@ def cmd_queue_reconcile_orphaned_ownership(args):
 def cmd_reconcile_opener_erds(args):
     """Store the ERD of every opener that is done or ready but has none.
 
-    The swarm stores an opener's ERD as the last step of finishing it, so this
+    It finishes an opener the way a worker does, through
+    `erd_swarm.store_finished_opener`, so one it finishes carries the same
+    record of its completion.  The swarm stores an opener's ERD as the last
+    step of finishing it, so this
     finds nothing in normal operation.  It exists for the openers finished
     before that was so, and for the exceptional case where a worker died, or a
     write failed, between resolving an opener's last branch and storing its
@@ -1524,17 +1527,15 @@ def cmd_reconcile_opener_erds(args):
             if reduction['state'] == 'pending':
                 pending.append(opener)
                 continue
+            try:
+                erd_swarm.store_finished_opener(
+                    queue, cache, opener, reduction, len(answers))
+            except (sqlite3.Error, ValueError, OpenerHistoryConflict) as error:
+                failed.append(f'{opener} ({error})')
+                continue
             if reduction['state'] == 'infeasible':
                 infeasible.append(opener)
             else:
-                try:
-                    cache.write_opener_erd(
-                        opener, ERD_ALL, reduction['erd'],
-                        reduction['max_remaining_depth'],
-                        reduction['response_group_count'])
-                except sqlite3.Error as error:
-                    failed.append(f'{opener} ({error})')
-                    continue
                 stored.append(opener)
             if opener in ready:
                 finished.append(opener)
