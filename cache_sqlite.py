@@ -118,6 +118,10 @@ def present_pre_split_cache_by_scope(conn):
         """)
 
 
+class OpenerHistoryConflict(Exception):
+    """One recorded opener completion, observed again with another result."""
+
+
 class CacheWriteConflict(Exception):
     """Two exact results disagree for one branch at one budget scope.
 
@@ -601,6 +605,25 @@ class ScoreCache:
             CREATE INDEX IF NOT EXISTS idx_opener_erd_rank
                 ON opener_erd_by_policy
                    (policy, answer_list_id, erd, max_remaining_depth, opener)
+        """)
+        # Each opener's exact result as it stood when the swarm finished it, one
+        # row per completion.  The opener's stored ERD above is replaced when
+        # the opener is solved again; these rows are not, so a later sweep can
+        # say whether an opener's result changed, and by how many guesses.
+        # total_guesses over answer_count is the exact ERD, unreduced: a
+        # difference of one is one guess across every answer's game.  The table
+        # is history only.  Nothing solves, ranks or reuses a result from it.
+        self._conn.execute("""
+            CREATE TABLE IF NOT EXISTS opener_erd_history (
+                opener TEXT NOT NULL, policy TEXT NOT NULL,
+                answer_list_id TEXT NOT NULL, completed_at INTEGER NOT NULL,
+                total_guesses INTEGER NOT NULL, answer_count INTEGER NOT NULL,
+                max_remaining_depth INTEGER NOT NULL,
+                response_group_count INTEGER NOT NULL,
+                telemetry_epochs TEXT NOT NULL DEFAULT '',
+                recorded_at INTEGER NOT NULL,
+                PRIMARY KEY (opener, policy, answer_list_id, completed_at)
+            )
         """)
         self._conn.execute("""
             CREATE TABLE IF NOT EXISTS opener_response_group_summaries (
@@ -1608,6 +1631,78 @@ class ScoreCache:
                VALUES (?, ?, ?, ?, ?, ?, ?)""",
             (opener.lower(), policy, self.answer_list_id, erd,
              max_remaining_depth, response_group_count, int(time.time())))
+
+    def record_opener_erd_history(self, opener, policy, completed_at,
+                                  total_guesses, answer_count,
+                                  max_remaining_depth, response_group_count,
+                                  telemetry_epochs=()):
+        """Record one completion of `opener` and its exact result.
+
+        A completion is identified by when it happened, so recording the same
+        one again -- two workers finishing an opener's last branches together
+        -- changes nothing.  The same completion with a different result is
+        refused with `OpenerHistoryConflict`: a row is what was observed, and
+        a second observation of one event cannot both be right.  Like
+        `write_opener_erd`, a failed write raises, because the caller marks
+        the opener done only after this has recorded it.
+        """
+        key = (opener.lower(), policy, self.answer_list_id, int(completed_at))
+        cursor = self._conn.execute(
+            """INSERT INTO opener_erd_history
+                   (opener, policy, answer_list_id, completed_at,
+                    total_guesses, answer_count, max_remaining_depth,
+                    response_group_count, telemetry_epochs, recorded_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+               ON CONFLICT DO NOTHING""",
+            key + (int(total_guesses), int(answer_count),
+                   int(max_remaining_depth), int(response_group_count),
+                   ",".join(str(int(epoch)) for epoch in telemetry_epochs),
+                   int(time.time())))
+        if cursor.rowcount:
+            return
+        stored = self._conn.execute(
+            """SELECT total_guesses, answer_count, max_remaining_depth
+                 FROM opener_erd_history
+                WHERE opener = ? AND policy = ? AND answer_list_id = ?
+                  AND completed_at = ?""", key).fetchone()
+        if tuple(stored) != (total_guesses, answer_count, max_remaining_depth):
+            raise OpenerHistoryConflict(
+                f"opener {opener!r} completed at {completed_at} is already "
+                f"recorded as {stored['total_guesses']}/"
+                f"{stored['answer_count']} guesses, worst case "
+                f"{stored['max_remaining_depth']}; refusing "
+                f"{total_guesses}/{answer_count}, worst case "
+                f"{max_remaining_depth}")
+
+    def opener_erd_history(self, policy, opener):
+        """Every recorded completion of `opener`, oldest first.
+
+        A cache no writer has opened since the table was added has no history
+        to read, and a read-only reader cannot create the table.
+        """
+        if not self._table_exists("opener_erd_history"):
+            return []
+        return [dict(row) for row in self._conn.execute(
+            """SELECT completed_at, total_guesses, answer_count,
+                      max_remaining_depth, response_group_count,
+                      telemetry_epochs
+                 FROM opener_erd_history
+                WHERE opener = ? AND policy = ? AND answer_list_id = ?
+                ORDER BY completed_at""",
+            (opener.lower(), policy, self.answer_list_id))]
+
+    def changed_opener_history_count(self, policy):
+        """How many openers have completions that disagree on their result."""
+        if not self._table_exists("opener_erd_history"):
+            return 0
+        return self._conn.execute(
+            """SELECT COUNT(*) FROM (
+                   SELECT opener FROM opener_erd_history
+                    WHERE policy = ? AND answer_list_id = ?
+                    GROUP BY opener
+                   HAVING COUNT(DISTINCT total_guesses) > 1
+                       OR COUNT(DISTINCT max_remaining_depth) > 1)""",
+            (policy, self.answer_list_id)).fetchone()[0]
 
     def completed_opener_summary_map(self, policy):
         return {row["opener"].lower(): dict(row) for row in self._conn.execute("""

@@ -2637,6 +2637,19 @@ class ERDQueue:
             + self._FINISHED_OPENER_WORK_PREDICATE,
             (json.dumps(sorted(opener_work_ids)),))})
 
+    def latest_opener_requested_at(self, opener):
+        """When `opener`'s latest request was made, or None if it has none.
+
+        Finished or not: a worker that reads it just after another marked the
+        request complete reads the same value as the one that marked it, and
+        so does every retry.  An opener has at most one unfinished request,
+        and a new one is made only after the last completes, so the latest is
+        the one being finished.
+        """
+        return self._conn.execute(
+            "SELECT MAX(requested_at) FROM opener_work WHERE opener = ?",
+            (opener.lower(),)).fetchone()[0]
+
     def openers_finished_since(self, since):
         """How many words had a request completed at or after `since`.
 

@@ -649,6 +649,28 @@ the leaderboard does not filter against the list on every read.
 `EXPORT_TABLES` nor `TABLES`: it is derived from branch results the export
 already carries, and each machine's swarm stores its own.
 
+**Each completion is also kept, and never replaced.**  `opener_erd_by_policy`
+holds an opener's result as it stands now, and is replaced whenever the opener
+is solved again.  `opener_erd_history` holds one row per completion, written in
+the step that stores the ERD, before the opener is marked done.  That step is
+`erd_swarm.store_finished_opener`, and both a worker and `reconcile-opener-erds`
+finish an opener through it, so neither can mark one done without the record.
+Each row holds the exact
+total guesses over the answer count (unreduced, so a difference of one is one
+guess across every answer's game), the worst case, and when: the last finalize
+among the opener's own branches made since its latest request, or that request
+itself when there is none.  That is how a
+second sweep says whether an opener's result changed, and by how much.  A
+completion is keyed by its time, so two workers recording one completion agree
+and the second changes nothing; the same completion with another result raises
+`OpenerHistoryConflict` rather than rewriting what was observed.  The leaderboard
+lookup shows an opener's history with the change at each step, and the ranking
+counts the openers whose completions disagree.  The table is history and
+nothing else: no solve, ranking, cache reuse or export reads it, and like
+`opener_erd_by_policy` it stays on the machine that wrote it.  It lives in the
+cache rather than the telemetry file because telemetry is per-sweep and is
+discarded between sweeps.
+
 **The obsolete `candidate_erd_by_policy` is dropped on every writable open, not
 once behind a migration flag.**  A process running code from before the table
 was removed recreates it, and a one-shot migration that has already recorded

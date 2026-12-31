@@ -3641,6 +3641,37 @@ def _leaderboard_columns(ranked, answer_count, answer_set, first_rank=1):
     }
 
 
+def _opener_history(cache, word):
+    """Each recorded completion of `word`, oldest first, with what changed.
+
+    A change is the signed difference in total guesses from the completion
+    before it, over the same answers: -5 is five fewer guesses summed across
+    every answer's game, which says nothing about which games changed.  The
+    first completion has nothing to differ from.
+    """
+    history = []
+    previous = None
+    for row in cache.opener_erd_history(ERD_ALL, word):
+        history.append({
+            "completed_at": row["completed_at"],
+            "erd_numerator": row["total_guesses"],
+            "erd_denominator": row["answer_count"],
+            "max_remaining_depth": row["max_remaining_depth"],
+            "telemetry_epochs": [
+                int(epoch) for epoch in row["telemetry_epochs"].split(",")
+                if epoch],
+            "total_guesses_change": (
+                None if previous is None
+                else row["total_guesses"] - previous["total_guesses"]),
+            "max_remaining_depth_change": (
+                None if previous is None
+                else row["max_remaining_depth"]
+                - previous["max_remaining_depth"]),
+        })
+        previous = row
+    return history
+
+
 def _opener_standing(cache, word, stored, answer_count, answer_set):
     """One opener's place in the ranking, without building the ranking.
 
@@ -3664,6 +3695,7 @@ def _opener_standing(cache, word, stored, answer_count, answer_set):
             "available": False,
             "state": "pending",
             "ranked_total": cache.ranked_opener_count(ERD_ALL),
+            "history": _opener_history(cache, word),
         }
     erd, max_remaining_depth = stored
     numerator = erd_lattice_numerator(erd, answer_count)
@@ -3701,6 +3733,7 @@ def _opener_standing(cache, word, stored, answer_count, answer_set):
             [*above, (erd, max_remaining_depth, word), *below],
             answer_count, answer_set, first_rank=rank - len(above)),
         "position": len(above),
+        "history": _opener_history(cache, word),
     }
 
 
@@ -3810,6 +3843,8 @@ def collect_leaderboard_report(sources: ReportOpeners, request: ReportRequest) -
         columns = _leaderboard_columns(ranked, answer_count, answer_set)
         if maximum_response_group_count is not None:
             data["maximum_response_group_count"] = maximum_response_group_count
+        data["changed_opener_count"] = cache.changed_opener_history_count(
+            ERD_ALL)
         data.update({
             "candidate_count": len(all_candidates),
             "counts": {

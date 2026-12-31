@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-from cache_sqlite import ScoreCache
+from cache_sqlite import OpenerHistoryConflict, ScoreCache
 from erd_reduction import (
     ALL_GREEN_PATTERN_TEXT,
     reduce_candidate_erd,
@@ -135,6 +135,83 @@ class WriteOpenerERDTest(unittest.TestCase):
         with mock.patch.object(self.cache, "_conn", failing):
             with self.assertRaises(sqlite3.OperationalError):
                 self.cache.write_opener_erd("salet", ERD_ALL, 3.5, 6, 140)
+
+
+class OpenerERDHistoryTest(unittest.TestCase):
+    """Each completion of an opener is kept, and none is overwritten."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.cache = ScoreCache(os.path.join(self._tmp.name, "cache.sqlite3"),
+                                ANSWERS, checkpoint_on_close=False)
+        self.addCleanup(self.cache.close)
+
+    def _record(self, completed_at, total_guesses, max_remaining_depth=3,
+                opener="SALET", epochs=(26,)):
+        self.cache.record_opener_erd_history(
+            opener, ERD_ALL, completed_at, total_guesses, 2,
+            max_remaining_depth, 2, epochs)
+
+    def test_completions_are_kept_oldest_first(self):
+        self._record(200, 5, epochs=(27,))
+        self._record(100, 6, epochs=(25, 26))
+
+        history = self.cache.opener_erd_history(ERD_ALL, "salet")
+
+        self.assertEqual(
+            [(row["completed_at"], row["total_guesses"], row["answer_count"],
+              row["telemetry_epochs"]) for row in history],
+            [(100, 6, 2, "25,26"), (200, 5, 2, "27")])
+
+    def test_recording_one_completion_again_changes_nothing(self):
+        self._record(100, 6)
+        self._record(100, 6)
+
+        self.assertEqual(len(self.cache.opener_erd_history(ERD_ALL, "salet")), 1)
+
+    def test_one_completion_with_another_result_is_refused(self):
+        self._record(100, 6)
+
+        for total_guesses, max_remaining_depth in ((5, 3), (6, 2)):
+            with self.subTest(total_guesses=total_guesses,
+                              max_remaining_depth=max_remaining_depth):
+                with self.assertRaises(OpenerHistoryConflict):
+                    self._record(100, total_guesses, max_remaining_depth)
+        [row] = self.cache.opener_erd_history(ERD_ALL, "salet")
+        self.assertEqual((row["total_guesses"], row["max_remaining_depth"]),
+                         (6, 3))
+
+    def test_replacing_the_stored_erd_leaves_the_history(self):
+        self.cache.write_opener_erd("salet", ERD_ALL, 3.0, 3, 2)
+        self._record(100, 6)
+        self.cache.delete_all_opener_erds(ERD_ALL)
+
+        self.assertEqual(len(self.cache.opener_erd_history(ERD_ALL, "salet")), 1)
+
+    def test_a_cache_without_the_table_reads_as_no_history(self):
+        path = os.path.join(self._tmp.name, "before.sqlite3")
+        ScoreCache(path, ANSWERS, checkpoint_on_close=False).close()
+        connection = sqlite3.connect(path)
+        connection.execute("DROP TABLE opener_erd_history")
+        connection.commit()
+        connection.close()
+
+        reader = ScoreCache(path, ANSWERS, checkpoint_on_close=False,
+                            read_only=True)
+        self.addCleanup(reader.close)
+        self.assertEqual(reader.opener_erd_history(ERD_ALL, "salet"), [])
+        self.assertEqual(reader.changed_opener_history_count(ERD_ALL), 0)
+
+    def test_only_openers_whose_completions_disagree_count_as_changed(self):
+        self._record(100, 6, opener="salet")
+        self._record(200, 6, opener="salet")
+        self._record(100, 6, opener="crane")
+        self._record(200, 5, opener="crane")
+        self._record(100, 6, opener="slate")
+        self._record(200, 6, max_remaining_depth=2, opener="slate")
+
+        self.assertEqual(self.cache.changed_opener_history_count(ERD_ALL), 2)
 
 
 if __name__ == "__main__":
