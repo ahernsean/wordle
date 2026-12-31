@@ -975,11 +975,12 @@ def opener_completion_time(queue, opener, timing):
     an opener queued again can find an earlier request's branches there.  One
     whose response groups were all solved under other openers has none of its
     own, and is dated by its request.  Every worker finishing the opener, and
-    every retry, reads the same value.  None for an opener already marked done
-    with no finalize recorded, which has nothing left to date it by.
+    every retry, reads the same value, including one that arrives after
+    another worker has marked the request complete.  None only for an opener
+    with no request and no finalize at all.
     """
     finalized_at = timing["completed_at"]
-    requested_at = queue.unfinished_opener_requested_at(opener)
+    requested_at = queue.latest_opener_requested_at(opener)
     if requested_at is None:
         return finalized_at
     if finalized_at is None or finalized_at < requested_at:

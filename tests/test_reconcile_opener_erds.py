@@ -116,13 +116,15 @@ class ReconcileOpenerERDsTest(unittest.TestCase):
                          [1_000])
         self.assertEqual(self._state("crane"), "complete")
 
-    def test_an_opener_long_done_with_no_date_gets_its_erd_but_no_history(self):
-        self._finish_branches_of("crane", flip=True)
+    def test_an_opener_long_done_with_no_finalize_is_dated_by_its_request(self):
+        with mock.patch("erd_queue.time.time", return_value=1_000):
+            self._finish_branches_of("crane", flip=True)
 
         self._run()
 
         self.assertEqual(self._stored(), {"crane"})
-        self.assertEqual(self._history("crane"), [])
+        self.assertEqual([row["completed_at"] for row in self._history("crane")],
+                         [1_000])
 
     def test_an_opener_that_already_has_its_erd_is_left_alone(self):
         self._finish_branches_of("crane", flip=True)

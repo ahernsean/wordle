@@ -3556,7 +3556,7 @@ class TestCompletingOpeners(unittest.TestCase):
         worker.name = "worker-0"
         worker.queue.completed_opener_timing.return_value = dict(_TIMING)
         # The request is made before any of its branches finalizes.
-        worker.queue.unfinished_opener_requested_at.return_value = 90
+        worker.queue.latest_opener_requested_at.return_value = 90
         patcher = mock.patch.object(
             erd_swarm, "reduce_opener", return_value=reduction)
         self.reduce_opener = patcher.start()
@@ -3615,7 +3615,7 @@ class TestCompletingOpeners(unittest.TestCase):
         worker = self._worker(_reduction("complete"))
         worker.queue.completed_opener_timing.return_value = {
             **_TIMING, "completed_at": None, "telemetry_epochs": None}
-        worker.queue.unfinished_opener_requested_at.return_value = 4_000
+        worker.queue.latest_opener_requested_at.return_value = 4_000
         # The first flip fails, so the opener is finished a second time, as
         # the stranded-opener check does a minute later.
         worker.queue.mark_openers_complete.side_effect = [
@@ -3637,7 +3637,7 @@ class TestCompletingOpeners(unittest.TestCase):
         # Telemetry keeps every epoch, so an opener queued again can find its
         # previous request's last finalize; this completion is the new one.
         worker = self._worker(_reduction("complete"))
-        worker.queue.unfinished_opener_requested_at.return_value = 500
+        worker.queue.latest_opener_requested_at.return_value = 500
 
         worker._complete_openers(["salet"])
 
@@ -3645,12 +3645,12 @@ class TestCompletingOpeners(unittest.TestCase):
             "salet", erd_swarm.ERD_ALL, 500, 17, len(BRANCH), 6, 2, (3,))
 
     def test_an_opener_with_nothing_to_date_it_by_is_done_without_history(self):
-        # Another worker marked the request done first, and no branch of its
-        # own was finalized: there is no completion time to record.
+        # No request and no finalize of its own: there is no completion time
+        # to record.
         worker = self._worker(_reduction("complete"))
         worker.queue.completed_opener_timing.return_value = {
             **_TIMING, "completed_at": None}
-        worker.queue.unfinished_opener_requested_at.return_value = None
+        worker.queue.latest_opener_requested_at.return_value = None
 
         worker._complete_openers(["salet"])
 

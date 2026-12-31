@@ -658,7 +658,7 @@ finish an opener through it, so neither can mark one done without the record.
 Each row holds the exact
 total guesses over the answer count (unreduced, so a difference of one is one
 guess across every answer's game), the worst case, and when: the last finalize
-among the opener's own branches made since its current request, or the request
+among the opener's own branches made since its latest request, or that request
 itself when there is none.  That is how a
 second sweep says whether an opener's result changed, and by how much.  A
 completion is keyed by its time, so two workers recording one completion agree
