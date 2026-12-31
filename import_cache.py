@@ -398,6 +398,10 @@ def _conflicting_exact_results(conn, src_tables, limit=20):
     rows.  A legacy source carries its budget-specific results in the canonical
     table, so those are compared against the target's budget table, where the
     routing would put them.
+
+    The source is compared a page of BATCH keys at a time, in key order, with a
+    progress line like the copy's: on a phone a whole-export comparison runs
+    for minutes, and as one statement it would show nothing until it ended.
     """
     src_has_budget_column = 'solve_budget' in _all_cols_src(conn, CANONICAL_TABLE)
     canonical_src_filter = ('s.solve_budget IS NULL' if src_has_budget_column
@@ -422,27 +426,86 @@ def _conflicting_exact_results(conn, src_tables, limit=20):
     for scope, target_table, source_table, source_filter, budget_join in comparisons:
         if not _target_has_table(conn, target_table):
             continue
-        rows = conn.execute(f"""
-            SELECT s.branch_key, s.policy, s.solve_budget,
-                   m.best_guess, m.best_score, m.max_depth,
-                   s.best_guess, s.best_score, s.max_depth
-            FROM src.{source_table} s
-            JOIN main.{target_table} m
-              ON m.branch_key     = s.branch_key
-             AND m.policy         = s.policy
-             AND m.answer_list_id = s.answer_list_id{budget_join}
-            WHERE ({source_filter})
-              AND (abs(m.best_score - s.best_score) > ?
-                   OR m.max_depth IS NOT s.max_depth)
-            LIMIT ?
-        """, (EXACT_SCORE_TOLERANCE, limit - len(conflicts))).fetchall()
-        for row in rows:
-            conflicts.append((scope, branch_reference(row[0]), row[1], row[2],
-                              (row[3], row[4], row[5]),
-                              (row[6], row[7], row[8])))
+        key_cols = _paging_key(conn, source_table)
+        key_list = ', '.join(f's.{c}' for c in key_cols)
+        total = conn.execute(
+            f'SELECT COUNT(*) FROM src.{source_table} s WHERE ({source_filter})'
+        ).fetchone()[0]
+        label = (f'checking {source_table}' if scope == 'unrestricted'
+                 else f'checking {source_table} ({scope})')
+        progress = _Progress(label, total, 'checked')
+        last_key = None
+        while len(conflicts) < limit:
+            after_last, after_params = _key_range(key_cols, last_key, None)
+            page_end = conn.execute(
+                f'SELECT {key_list} FROM src.{source_table} s '
+                f'WHERE {after_last} AND ({source_filter}) '
+                f'ORDER BY {key_list} LIMIT 1 OFFSET ?',
+                (*after_params, BATCH - 1)).fetchone()
+            high = None if page_end is None else tuple(page_end)
+            page, page_params = _key_range(key_cols, last_key, high)
+            rows = conn.execute(f"""
+                SELECT s.branch_key, s.policy, s.solve_budget,
+                       m.best_guess, m.best_score, m.max_depth,
+                       s.best_guess, s.best_score, s.max_depth
+                FROM src.{source_table} s
+                JOIN main.{target_table} m
+                  ON m.branch_key     = s.branch_key
+                 AND m.policy         = s.policy
+                 AND m.answer_list_id = s.answer_list_id{budget_join}
+                WHERE {page} AND ({source_filter})
+                  AND (abs(m.best_score - s.best_score) > ?
+                       OR m.max_depth IS NOT s.max_depth)
+                LIMIT ?
+            """, (*page_params, EXACT_SCORE_TOLERANCE,
+                  limit - len(conflicts))).fetchall()
+            for row in rows:
+                conflicts.append((scope, branch_reference(row[0]), row[1],
+                                  row[2], (row[3], row[4], row[5]),
+                                  (row[6], row[7], row[8])))
+            if high is None:
+                progress.update(total)
+                break
+            progress.update(progress.done + BATCH)
+            last_key = high
+        progress.finish()
         if len(conflicts) >= limit:
             break
     return conflicts
+
+
+class _Progress:
+    """One live progress line: done of total, a recent rate, and an ETA.
+
+    Drawn at most twice a second, and always at the end, so the line a reader
+    is left with is the final count.  A total of zero draws nothing.
+    """
+
+    def __init__(self, label: str, total: int, verb: str):
+        self.label, self.total, self.verb = label, total, verb
+        self.done = 0
+        self._rate = _RecentRate(time.time())
+        self._last_draw = 0.0
+        self._drawn = False
+
+    def update(self, done: int, extra: str = '') -> None:
+        self.done = min(done, self.total)
+        now = time.time()
+        self._rate.add(now, self.done)
+        if self.total and (now - self._last_draw > 0.5
+                           or self.done >= self.total):
+            rate = self._rate.rows_per_second()
+            eta = (self.total - self.done) / rate if rate > 0 else 0
+            print(f'\r  {self.label}: {self.done:,}/{self.total:,} '
+                  f'({100 * self.done / self.total:3.0f}%) {self.verb}, '
+                  f'{extra}{rate:,.0f}/s, ETA {_fmt_eta(eta)}    ',
+                  end='', flush=True)
+            self._last_draw = now
+            self._drawn = True
+
+    def finish(self) -> None:
+        if self._drawn:
+            print()
 
 
 def _report_conflicts(conflicts) -> None:
@@ -625,7 +688,12 @@ def main():  # pragma: no cover
               f'with a fully migrated schema.')
 
     if not args.dry_run:
+        # Rebuilding an index the target lost can take a while on a phone, so
+        # the step says what it is before it starts.
+        started = time.time()
+        print('  schema: checking...', end='', flush=True)
         _bootstrap_target_schema(args.target)
+        print(f'\r  schema: checked in {_fmt_eta(time.time() - started)}    ')
 
     conn = sqlite3.connect(args.target, timeout=30.0, isolation_level=None)
     try:

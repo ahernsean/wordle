@@ -87,6 +87,29 @@ class TestScreenKeptAwake(unittest.TestCase):
             import_cache._set_screen_kept_awake(False)
 
 
+class TestProgress(unittest.TestCase):
+    """The live line a long step draws while it runs."""
+
+    def _drawn(self, total, updates):
+        output = io.StringIO()
+        with mock.patch("sys.stdout", output):
+            progress = import_cache._Progress("checking", total, "checked")
+            for done in updates:
+                progress.update(done)
+            progress.finish()
+        return progress, output.getvalue()
+
+    def test_a_step_with_nothing_to_do_draws_nothing(self):
+        _, output = self._drawn(0, [0])
+        self.assertEqual(output, "")
+
+    def test_the_count_never_passes_the_total(self):
+        progress, output = self._drawn(3, [2, 5])
+        self.assertEqual(progress.done, 3)
+        # The final draw ends the line, so whatever prints next starts fresh.
+        self.assertTrue(output.endswith("\n"))
+
+
 class TestFmtEta(unittest.TestCase):
     def test_seconds_only(self):
         self.assertEqual(import_cache._fmt_eta(45), "45s")
