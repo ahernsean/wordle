@@ -2064,12 +2064,13 @@ SCORE_TIE_TOLERANCE = 1e-9
 def _default_test_words(gs, soln):
     """What a bare Enter at the test prompt would compare: the recommended
     guess, then every other remaining possible answer.  Empty when no guess
-    is recommended yet.  Not limited to MAX_COMPARE_WORDS."""
+    is recommended yet or the list is longer than one comparison."""
     hit = _best_erd_guess(gs, soln)
     if hit is None:
         return []
     best_guess = hit[0]
-    return [best_guess] + [w for w in soln.current_words if w != best_guess]
+    words = [best_guess] + [w for w in soln.current_words if w != best_guess]
+    return words if len(words) <= MAX_COMPARE_WORDS else []
 
 
 def _compare_words(words, soln, step2_pool=None, constraint_compliant=False,
@@ -2105,20 +2106,23 @@ def _compare_words(words, soln, step2_pool=None, constraint_compliant=False,
                                     gs.pattern_matrix)
                 for w in words
             ]
+    # (label, values, format, higher_better, mark_full_tie).  A row whose
+    # words all tie marks no cell unless mark_full_tie: a full ERD tie is
+    # itself the answer the comparison is read for.
     data_rows = [
-        ('Wt avg',    [s['wt_avg']      for s in all_stats], '{:.1f}', False),
+        ('Wt avg',    [s['wt_avg']      for s in all_stats], '{:.1f}', False, False),
         (_METHOD_SHORT[ScoringMethod.MAX_GROUP_SIZE],
-         [s['max_group_size'] for s in all_stats], '{:d}', False),
-        ('Solve%',    [s['prob_finish'] for s in all_stats], '{:.1%}', True),
+         [s['max_group_size'] for s in all_stats], '{:d}', False, False),
+        ('Solve%',    [s['prob_finish'] for s in all_stats], '{:.1%}', True, False),
     ]
     if any(v is not None for v in erd_vals):
-        data_rows.append(('ERD', erd_vals, '{:.3f}', False))
-    data_rows.append(('Ent. 1', [s['step1'] for s in all_stats], '{:.3f}', True))
+        data_rows.append(('ERD', erd_vals, '{:.3f}', False, True))
+    data_rows.append(('Ent. 1', [s['step1'] for s in all_stats], '{:.3f}', True, False))
     if n > 2:
         data_rows += [
-            ('+ ent. 2', [s['step2'] for s in all_stats], '{:.3f}', True),
-            ('+ ent. 3', [s['step3'] for s in all_stats], '{:.3f}', True),
-            ('Tot. ent', totals,                           '{:.3f}', True),
+            ('+ ent. 2', [s['step2'] for s in all_stats], '{:.3f}', True, False),
+            ('+ ent. 3', [s['step3'] for s in all_stats], '{:.3f}', True, False),
+            ('Tot. ent', totals,                           '{:.3f}', True, False),
         ]
 
     bucket_labels = ['1:', '2-4:', '5-9:', '10-49:', '50+:']
@@ -2127,13 +2131,13 @@ def _compare_words(words, soln, step2_pool=None, constraint_compliant=False,
     for bi, (lbl, hb) in enumerate(zip(bucket_labels, bucket_higher)):
         vals = [s['buckets'][bi] for s in all_stats]
         if any(vals):
-            bucket_rows.append((lbl, vals, '{:d}', hb))
+            bucket_rows.append((lbl, vals, '{:d}', hb, False))
 
     # Column width: wide enough for word names AND every formatted value.
     # Using a consistent format per row means right-justifying to cw
     # automatically aligns decimal points within each row.
     cw = max(len(w) + 1 for w in words)  # +1 for the answer-set '*' marker
-    for _, values, fmt, _ in data_rows + bucket_rows:
+    for _, values, fmt, _, _ in data_rows + bucket_rows:
         for v in values:
             if v is not None:
                 cw = max(cw, len(fmt.format(v)))
@@ -2141,7 +2145,7 @@ def _compare_words(words, soln, step2_pool=None, constraint_compliant=False,
     def is_tie(a, b):
         return abs(a - b) < SCORE_TIE_TOLERANCE
 
-    def print_row(label, values, fmt, higher_better=True):
+    def print_row(label, values, fmt, higher_better, mark_full_tie):
         padded = [('—'.rjust(cw) if v is None else fmt.format(v).rjust(cw))
                   for v in values]
         # The best value is chosen by more precision than is printed, so a
@@ -2150,9 +2154,7 @@ def _compare_words(words, soln, step2_pool=None, constraint_compliant=False,
         best = None
         if len(valid) >= 2:
             best = max(valid) if higher_better else min(valid)
-            # A row whose words all tie has no best cell, except for ERD,
-            # where the tie is itself the answer the comparison is read for.
-            if label != 'ERD' and all(is_tie(v, best) for v in valid):
+            if not mark_full_tie and all(is_tie(v, best) for v in valid):
                 best = None
         print(f'  {label:<{lw}} ', end='')
         for i, (p, v) in enumerate(zip(padded, values)):
@@ -2170,13 +2172,13 @@ def _compare_words(words, soln, step2_pool=None, constraint_compliant=False,
           + '  '.join((w.upper() + _mark(w).strip()).rjust(cw)
                       for w in words))
 
-    for label, values, fmt, hb in data_rows:
-        print_row(label, values, fmt, hb)
+    for row in data_rows:
+        print_row(*row)
 
     if bucket_rows:
         print()
-        for label, values, fmt, hb in bucket_rows:
-            print_row(label, values, fmt, hb)
+        for row in bucket_rows:
+            print_row(*row)
 
 
 def cmd_test(gs, inline=''):
@@ -2201,16 +2203,9 @@ def cmd_test(gs, inline=''):
     if inline:
         line = inline
     else:
-        default_words = _default_test_words(gs, soln)
-        if len(default_words) > MAX_COMPARE_WORDS:
-            answers = count_noun(len(soln.current_words), "answer")
-            best_guess = default_words[0]
-            extra = ("" if best_guess in soln.current_words
-                     else f"{best_guess.upper()} + ")
-            print(f"Too many to compare: {extra}{answers} left")
-            default_words = []
         line = input_with_default(
-            "Words to test? ", " ".join(default_words)).strip()
+            "Words to test? ",
+            " ".join(_default_test_words(gs, soln))).strip()
 
     words = line.lower().split()
     if not 1 <= len(words) <= MAX_COMPARE_WORDS:

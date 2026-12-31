@@ -343,16 +343,19 @@ class TestCmdTestDefault(CliTestCase):
                           policy, best_guess, 1.75, max_depth=3)
 
     def _compared(self, line=""):
-        """The words cmd_test hands to the comparison, and its output."""
-        with mock.patch.object(wordle, '_compare_words') as compare:
+        """The words cmd_test hands to the comparison, and its output.
+        Records the default the prompt offered in self.offered."""
+        with mock.patch.object(wordle, '_compare_words') as compare, \
+                mock.patch.object(wordle, 'input_with_default',
+                                  wraps=wordle.input_with_default) as prompt:
             out = self.run_cmd(cmd_test, inputs=[line])
+        self.offered = prompt.call_args.args[1]
         return (compare.call_args.args[0] if compare.called else None), out
 
     def test_recommended_answer_comes_first_and_is_not_repeated(self):
         self._narrow(["earth", "heart", "rates", "share"], "rates")
-        words, out = self._compared()
+        words, _ = self._compared()
         self.assertEqual(words, ["rates", "earth", "heart", "share"])
-        self.assertIn("rates earth heart share", out.splitlines()[0])
 
     def test_recommended_guess_that_is_no_answer_takes_a_column(self):
         self._narrow(["earth", "heart", "rates", "share"], "brain")
@@ -367,26 +370,22 @@ class TestCmdTestDefault(CliTestCase):
 
     def test_five_answers_and_another_guess_do_not_fit(self):
         self._narrow(["earth", "heart", "rates", "share", "stale"], "brain")
-        words, out = self._compared()
+        words, _ = self._compared()
         self.assertIsNone(words)
-        self.assertIn("5 answers", out)
-        self.assertIn("BRAIN", out)
-        self.assertIn("Test takes 1 to", out)
+        self.assertEqual(self.offered, "")
 
     def test_six_answers_do_not_fit(self):
         self._narrow(["earth", "heart", "rates", "share", "stale", "tales"],
                      "stale")
-        words, out = self._compared()
+        words, _ = self._compared()
         self.assertIsNone(words)
-        self.assertIn("6 answers", out)
-        self.assertNotIn("STALE", out)
+        self.assertEqual(self.offered, "")
 
     def test_no_default_until_a_guess_is_recommended(self):
         self._narrow(["earth", "heart"])
-        words, out = self._compared()
+        words, _ = self._compared()
         self.assertIsNone(words)
-        self.assertIn("Test takes 1 to", out)
-        self.assertNotIn("earth", out)
+        self.assertEqual(self.offered, "")
 
     def test_typed_words_win_over_the_default(self):
         self._narrow(["earth", "heart", "rates", "share"], "rates")
@@ -416,21 +415,18 @@ class TestCmdTestDefault(CliTestCase):
 
     def test_default_runs_the_whole_comparison(self):
         self._narrow(["earth", "heart", "rates", "share"], "rates")
-        out = self.run_cmd(cmd_test, inputs=[""])
-        self.assertIn("[4/4] SHARE", out)
-        self.assertIn("ERD", out)
+        with mock.patch.object(wordle, '_live_candidate_erd',
+                               wraps=wordle._live_candidate_erd) as erd:
+            self.run_cmd(cmd_test, inputs=[""])
+        self.assertEqual([call.args[0] for call in erd.call_args_list],
+                         ["rates", "earth", "heart", "share"])
 
-    def test_prompt_lines_fit_the_phone_console(self):
+    def test_prompt_with_five_default_words_fits_the_phone_console(self):
         self._narrow(["earth", "heart", "rates", "share"], "brain")
         _, out = self._compared()
-        self.assertLessEqual(len(out.splitlines()[0]), 49)
-        soln = self.soln()
-        soln.current_words = ["earth"] * 3209
-        with mock.patch.object(wordle, '_best_erd_guess',
-                               return_value=("brain", 3.0)):
-            _, out = self._compared()
-        self.assertIn("3,209 answers", out)
-        self.assertLessEqual(len(out.splitlines()[0]), 49)
+        prompt = out.splitlines()[0]
+        self.assertIn("brain earth heart rates share", prompt)
+        self.assertLessEqual(len(prompt), 49)
 
 
 class TestCompareERDTies(CliTestCase):
