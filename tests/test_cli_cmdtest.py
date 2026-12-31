@@ -7,12 +7,14 @@ mid-game, plus comparison of 2-5 words and conflict explanations.
 """
 import contextlib
 import io
+import math
 import unittest
 from contextlib import redirect_stdout
 from unittest import mock
 
 import wordle
-from wordle import cmd_test, GuessUniverse, ComplianceFilter
+from wordle import (cmd_test, GuessUniverse, ComplianceFilter, ScoreCache,
+                    MemoryScoreCache)
 from clitestutil import CliTestCase
 
 
@@ -321,6 +323,153 @@ class TestCmdTestMidGame(CliTestCase):
         out = self.run_cmd(cmd_test, inputs=["crane"])
 
         self.assertIn("No words remaining", out)
+
+
+class TestCmdTestDefault(CliTestCase):
+    """What pressing return at the prompt compares."""
+
+    def _narrow(self, words, best_guess=None):
+        """Put the board mid-game on `words`, with `best_guess` recommended."""
+        soln = self.soln()
+        soln.apply_guess("cloud", wordle.parse_response("00000"))
+        soln.current_words = list(words)
+        if best_guess is not None:
+            self._recommend(soln, best_guess)
+        return soln
+
+    def _recommend(self, soln, best_guess):
+        score_cache, policy = wordle._erd_cache_and_policy(self.gs, soln)
+        score_cache.write(ScoreCache.encode_subset(soln.current_words),
+                          policy, best_guess, 1.75, max_depth=3)
+
+    def _compared(self, line=""):
+        """The words cmd_test hands to the comparison, and its output."""
+        with mock.patch.object(wordle, '_compare_words') as compare:
+            out = self.run_cmd(cmd_test, inputs=[line])
+        return (compare.call_args.args[0] if compare.called else None), out
+
+    def test_recommended_answer_comes_first_and_is_not_repeated(self):
+        self._narrow(["earth", "heart", "rates", "share"], "rates")
+        words, out = self._compared()
+        self.assertEqual(words, ["rates", "earth", "heart", "share"])
+        self.assertIn("rates earth heart share", out.splitlines()[0])
+
+    def test_recommended_guess_that_is_no_answer_takes_a_column(self):
+        self._narrow(["earth", "heart", "rates", "share"], "brain")
+        words, _ = self._compared()
+        self.assertEqual(words, ["brain", "earth", "heart", "rates", "share"])
+
+    def test_five_answers_fit_only_when_one_is_recommended(self):
+        answers = ["earth", "heart", "rates", "share", "stale"]
+        self._narrow(answers, "stale")
+        words, _ = self._compared()
+        self.assertEqual(words, ["stale", "earth", "heart", "rates", "share"])
+
+    def test_five_answers_and_another_guess_do_not_fit(self):
+        self._narrow(["earth", "heart", "rates", "share", "stale"], "brain")
+        words, out = self._compared()
+        self.assertIsNone(words)
+        self.assertIn("5 answers", out)
+        self.assertIn("BRAIN", out)
+        self.assertIn("Test takes 1 to", out)
+
+    def test_six_answers_do_not_fit(self):
+        self._narrow(["earth", "heart", "rates", "share", "stale", "tales"],
+                     "stale")
+        words, out = self._compared()
+        self.assertIsNone(words)
+        self.assertIn("6 answers", out)
+        self.assertNotIn("STALE", out)
+
+    def test_no_default_until_a_guess_is_recommended(self):
+        self._narrow(["earth", "heart"])
+        words, out = self._compared()
+        self.assertIsNone(words)
+        self.assertIn("Test takes 1 to", out)
+        self.assertNotIn("earth", out)
+
+    def test_typed_words_win_over_the_default(self):
+        self._narrow(["earth", "heart", "rates", "share"], "rates")
+        words, _ = self._compared("share brain")
+        self.assertEqual(words, ["share", "brain"])
+
+    def test_default_follows_the_selected_mode(self):
+        soln = self._narrow(["earth", "heart", "rates", "share"], "brain")
+        _set_mode(self.gs, GuessUniverse.ALL_ANSWERS, ComplianceFilter.COMPLIANT)
+        self._recommend(soln, "share")
+        words, _ = self._compared()
+        self.assertEqual(words, ["share", "earth", "heart", "rates"])
+
+    def test_hard_mode_default_uses_this_positions_vocabulary(self):
+        # Several boards share one hard-mode cache, so its scope can be left
+        # on another board's vocabulary.
+        _set_mode(self.gs, GuessUniverse.ALL_WORDS, ComplianceFilter.COMPLIANT)
+        soln = self._narrow(["earth", "heart", "rates", "share"])
+        cache = self.gs.constrained_erd_cache
+        cache.set_scope(MemoryScoreCache.fingerprint_vocabulary(
+            soln.constraint_compliant_words(self.gs.all_words)))
+        self._recommend(soln, "share")
+        cache.set_scope("another vocabulary")
+        self._recommend(soln, "brain")
+        words, _ = self._compared()
+        self.assertEqual(words, ["share", "earth", "heart", "rates"])
+
+    def test_default_runs_the_whole_comparison(self):
+        self._narrow(["earth", "heart", "rates", "share"], "rates")
+        out = self.run_cmd(cmd_test, inputs=[""])
+        self.assertIn("[4/4] SHARE", out)
+        self.assertIn("ERD", out)
+
+    def test_prompt_lines_fit_the_phone_console(self):
+        self._narrow(["earth", "heart", "rates", "share"], "brain")
+        _, out = self._compared()
+        self.assertLessEqual(len(out.splitlines()[0]), 49)
+        soln = self.soln()
+        soln.current_words = ["earth"] * 3209
+        with mock.patch.object(wordle, '_best_erd_guess',
+                               return_value=("brain", 3.0)):
+            _, out = self._compared()
+        self.assertIn("3,209 answers", out)
+        self.assertLessEqual(len(out.splitlines()[0]), 49)
+
+
+class TestCompareERDTies(CliTestCase):
+    def _green_erd_cells(self, erds):
+        """Which cells of the ERD row are green when the words cost `erds`."""
+        soln = self.soln()
+        soln.apply_guess("cloud", wordle.parse_response("00000"))
+        words = ["earth", "heart", "rates", "share"][:len(erds)]
+        green = wordle.ANSI_COLORS['green']
+        with mock.patch.object(wordle, '_live_candidate_erd',
+                               side_effect=list(erds)), \
+                mock.patch.object(wordle, 'SUPPORTS_COLOR', True):
+            out = self.run_cmd(
+                lambda gs: wordle.cmd_test(gs, " ".join(words)))
+        row = next(l for l in out.splitlines() if l.startswith("  ERD"))
+        greens, is_green = [], False
+        for piece in row.replace('\033', ' \033').replace('m', 'm ').split():
+            if piece.startswith('\033'):
+                is_green = piece == green
+            elif piece != "ERD":
+                greens.append(is_green)
+        return greens
+
+    def test_equal_erds_that_differ_in_the_last_bit_are_both_best(self):
+        tied = [math.nextafter(1.75, 2.0), 1.75]
+        self.assertEqual(self._green_erd_cells(tied + [2.0]),
+                         [True, True, False])
+
+    def test_every_word_tied_marks_every_cell(self):
+        self.assertEqual(self._green_erd_cells([1.75, 1.75]), [True, True])
+
+    def test_one_answer_deeper_is_not_a_tie(self):
+        # The smallest real difference over the full 3,209-word answer list.
+        self.assertEqual(self._green_erd_cells([1.75, 1.75 + 1 / 3209]),
+                         [True, False])
+
+    def test_an_unknown_erd_is_never_best(self):
+        self.assertEqual(self._green_erd_cells([1.75, None, 1.75]),
+                         [True, False, True])
 
 
 class TestExplainConflict(CliTestCase):

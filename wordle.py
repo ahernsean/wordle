@@ -65,7 +65,7 @@ ANSWER_FILE = DEFAULT_ANSWER_LIST_PATH
 WORDS_FILE = DEFAULT_CANDIDATE_LIST_PATH
 ENGINE_PATH = wordle_engine.__file__
 LOG_FILE = DEFAULT_DEBUG_LOG_PATH
-BUILD = "b143"
+BUILD = "b144"
 
 # Diagnostic log for background solver threads (ERDSolver,
 # BranchPrecacheSolver) — periodic progress, lifecycle events, and any
@@ -405,7 +405,7 @@ def _read_line_with_ghost(prompt, ghost):
 
     def redraw():
         # Rewrite from column 0 rather than tracking cursor deltas: the
-        # prompt and a five-letter word always fit one line.
+        # prompt and up to five five-letter words always fit one line.
         line = ['\r\033[K', prompt, ''.join(typed)]
         if not typed:
             line.append(f"{ANSI_COLORS['gray']}{ghost}{ANSI_RESET}"
@@ -1220,8 +1220,9 @@ def _best_erd_guess(gs, soln):
     """The cached (word, ERD) for a solution's current branch, or None when
     no ERD is known for it yet.
 
-    This is the value print_status tags the status line with, and the guess
-    a bare Enter at the guess prompt plays. Reads through read_for_budget at
+    This is the value print_status tags the status line with, the guess a
+    bare Enter at the guess prompt plays, and the first word a bare Enter at
+    the test prompt compares. Reads through read_for_budget at
     the branch's current budget, so a budget-specific exact result (imported
     or freshly computed under a remaining-depth cap) is visible even when no
     unrestricted result is cached.
@@ -2055,6 +2056,21 @@ def _live_candidate_erd(word, soln, erd_policy, erd_score_cache, guesses,
 # by one space rather than two.
 MAX_COMPARE_WORDS = 5
 
+# ERDs over n answers are whole multiples of 1/n, so two that differ by less
+# than this are the same ERD summed in a different order.
+SCORE_TIE_TOLERANCE = 1e-9
+
+
+def _default_test_words(gs, soln):
+    """What a bare Enter at the test prompt would compare: the recommended
+    guess, then every other remaining possible answer.  Empty when no guess
+    is recommended yet.  Not limited to MAX_COMPARE_WORDS."""
+    hit = _best_erd_guess(gs, soln)
+    if hit is None:
+        return []
+    best_guess = hit[0]
+    return [best_guess] + [w for w in soln.current_words if w != best_guess]
+
 
 def _compare_words(words, soln, step2_pool=None, constraint_compliant=False,
                    all_words=None, erd_cache=None, gs=None):
@@ -2122,21 +2138,27 @@ def _compare_words(words, soln, step2_pool=None, constraint_compliant=False,
             if v is not None:
                 cw = max(cw, len(fmt.format(v)))
 
+    def is_tie(a, b):
+        return abs(a - b) < SCORE_TIE_TOLERANCE
+
     def print_row(label, values, fmt, higher_better=True):
         padded = [('—'.rjust(cw) if v is None else fmt.format(v).rjust(cw))
                   for v in values]
-        # The best value is chosen by its full precision, so a cell can be
-        # green beside one that prints the same.
+        # The best value is chosen by more precision than is printed, so a
+        # cell can be green beside one that prints the same.
         valid = [v for v in values if v is not None]
-        if len(valid) < 2 or all(v == valid[0] for v in valid):
-            best = None
-        else:
+        best = None
+        if len(valid) >= 2:
             best = max(valid) if higher_better else min(valid)
+            # A row whose words all tie has no best cell, except for ERD,
+            # where the tie is itself the answer the comparison is read for.
+            if label != 'ERD' and all(is_tie(v, best) for v in valid):
+                best = None
         print(f'  {label:<{lw}} ', end='')
         for i, (p, v) in enumerate(zip(padded, values)):
             if i:
                 print('  ', end='')
-            if best is not None and v is not None and v == best:
+            if best is not None and v is not None and is_tie(v, best):
                 with colored_text('green'):
                     print(p, end='')
             else:
@@ -2167,11 +2189,28 @@ def cmd_test(gs, inline=''):
     if not _has_remaining_words(soln):
         return
 
+    if _is_hard_mode(gs):
+        # Reuse the long-lived, vocabulary-scoped hard-mode ERD cache so
+        # try-mode and the background solver trade sub-results for free —
+        # both use the exact same eligible-guess vocabulary for this position.
+        # The default below reads this cache too, so scope it first.
+        eligible = soln.constraint_compliant_words(gs.all_words)
+        gs.constrained_erd_cache.set_scope(
+            MemoryScoreCache.fingerprint_vocabulary(eligible))
+
     if inline:
         line = inline
     else:
-        print("Words to test? ", end="")
-        line = input().strip()
+        default_words = _default_test_words(gs, soln)
+        if len(default_words) > MAX_COMPARE_WORDS:
+            answers = count_noun(len(soln.current_words), "answer")
+            best_guess = default_words[0]
+            extra = ("" if best_guess in soln.current_words
+                     else f"{best_guess.upper()} + ")
+            print(f"Too many to compare: {extra}{answers} left")
+            default_words = []
+        line = input_with_default(
+            "Words to test? ", " ".join(default_words)).strip()
 
     words = line.lower().split()
     if not 1 <= len(words) <= MAX_COMPARE_WORDS:
@@ -2189,12 +2228,6 @@ def cmd_test(gs, inline=''):
     if _is_hard_mode(gs):
         step2_pool = None
         constraint_compliant = True
-        # Reuse the long-lived, vocabulary-scoped hard-mode ERD cache so
-        # try-mode and the background solver trade sub-results for free —
-        # both use the exact same eligible-guess vocabulary for this position.
-        eligible = soln.constraint_compliant_words(gs.all_words)
-        gs.constrained_erd_cache.set_scope(
-            MemoryScoreCache.fingerprint_vocabulary(eligible))
         erd_cache = gs.constrained_erd_cache
     elif _is_possible_answers_mode(gs):
         step2_pool = None
@@ -2684,7 +2717,8 @@ def cmd_help(gs):
   b = Board (entropy vs max group size)
   l = Lookahead (two-step entropy)
   d = Display remaining words
-  t = Test 1 to 5 words (all methods + lookahead)
+  t = Test 1 to 5 words (Enter alone compares the best ERD word
+      with the remaining answers, when they fit)
   i = Include letters (filter)
   x = eXclude letters (filter)
   u = Undo last guess  ({nguesses} guesses so far)
