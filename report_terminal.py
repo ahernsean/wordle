@@ -2176,6 +2176,10 @@ def _render_word_progress_sections(report, width, display_order):
         f"Word progress {subject}  {word_progress_epoch_text(data)}",
         width,
     )
+    # Totals are built from the queue.  When it cannot be read the header
+    # already names the source that failed, and nothing below has a value.
+    if not totals:
+        return [("header", header)]
     requested_at = totals["requested_at"]
     started_at = data["work_started_at"]
     # A request time stamped by a queue rebuild is dropped upstream rather than
