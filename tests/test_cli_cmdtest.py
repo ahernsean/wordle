@@ -338,9 +338,13 @@ class TestCmdTestDefault(CliTestCase):
         return soln
 
     def _recommend(self, soln, best_guess):
+        # Every word left alone in its own group after one guess: ERD 2.0 at
+        # worst case 2 over four words.  No possible answer reaches exactly
+        # that (naming one and then each of the other three costs 1.75), so
+        # the ERD tie rule keeps best_guess as the recommendation.
         score_cache, policy = wordle._erd_cache_and_policy(self.gs, soln)
         score_cache.write(ScoreCache.encode_subset(soln.current_words),
-                          policy, best_guess, 1.75, max_depth=3)
+                          policy, best_guess, 2.0, max_depth=2)
 
     def _compared(self, line=""):
         """The words cmd_test hands to the comparison, and its output.

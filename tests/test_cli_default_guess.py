@@ -6,8 +6,10 @@ elsewhere), the raw-mode line editor itself, and cmd_guess playing the
 default when the entry is empty.
 """
 import io
+import itertools
 import os
 import pty
+import random
 import sys
 import termios
 import tty
@@ -17,8 +19,9 @@ from unittest import mock
 
 import wordle
 from wordle import cmd_guess, ScoreCache
-from wordle_engine import ERD_ALL
+from wordle_engine import ERD_ALL, min_expected_guesses
 from clitestutil import CliTestCase
+from tests.test_erd_oracle import _CaseMixin
 
 GRAY = wordle.ANSI_COLORS['gray']
 
@@ -339,6 +342,80 @@ class TestCmdGuessDefault(CliTestCase):
         out = self.run_cmd(cmd_guess, inputs=["a", ""])
         self.assertNotIn("[trace]", out)
         self.assertIn("5 letters", out)
+
+
+class _OracleVocabulary(_CaseMixin):
+    """The oracle tests' vocabulary, where real ERD ties occur."""
+
+
+_OracleVocabulary.setUpClass()
+# A branch whose stored best guess is a non-answer tied with a possible
+# answer at the same ERD and worst case (see tests.test_tie_rule).
+_TIED_BRANCH = sorted(random.Random(1610).sample(_OracleVocabulary.answers, 10))
+
+
+class TestBestERDGuessBreaksTies(CliTestCase):
+    ANSWERS = list(_OracleVocabulary.answers)
+    GUESSES = list(_OracleVocabulary.wide_pool)
+
+    def setUp(self):
+        super().setUp()
+        self.soln().current_words = list(_TIED_BRANCH)
+        min_expected_guesses(
+            _TIED_BRANCH, self.soln().cache, self.gs.score_cache,
+            guesses=self.gs.all_words,
+            budget=wordle._current_erd_budget(self.soln()),
+            policy=ERD_ALL, pattern_matrix=self.gs.pattern_matrix)
+
+    def stored(self):
+        return self.gs.score_cache.read_for_budget(
+            ScoreCache.encode_subset(_TIED_BRANCH), ERD_ALL,
+            wordle._current_erd_budget(self.soln()))
+
+    def test_a_tied_possible_answer_is_shown_over_the_stored_guess(self):
+        stored = self.stored()
+        self.assertNotIn(stored[0], _TIED_BRANCH)
+        shown = wordle._best_erd_guess(self.gs, self.soln())
+        self.assertIn(shown[0], _TIED_BRANCH)
+        self.assertEqual(shown[1:], stored[1:])
+
+    def test_the_guess_prompt_plays_the_shown_guess(self):
+        shown = wordle._best_erd_guess(self.gs, self.soln())
+        self.run_cmd(cmd_guess, inputs=["", "ggggg"])
+        self.assertEqual(self.soln().guesses[0][0], shown[0])
+
+    def test_each_position_is_checked_once(self):
+        with mock.patch.object(wordle, 'choose_under_tie_rule',
+                               wraps=wordle.choose_under_tie_rule) as rule:
+            first = wordle._best_erd_guess(self.gs, self.soln())
+            with redirect_stdout(io.StringIO()):
+                wordle.print_status(self.gs)
+            second = wordle._best_erd_guess(self.gs, self.soln())
+        self.assertEqual(rule.call_count, 1)
+        self.assertEqual(first, second)
+
+    def test_a_check_past_the_time_limit_shows_the_stored_guess(self):
+        with mock.patch.object(wordle, 'TIE_RULE_TIME_LIMIT_SECONDS', -1.0):
+            shown = wordle._best_erd_guess(self.gs, self.soln())
+        self.assertEqual(shown, self.stored())
+
+    def test_a_tied_possible_answer_is_shown_past_the_worst_case_limit(self):
+        with mock.patch.object(
+                wordle, 'TIE_RULE_WORST_CASE_TIME_LIMIT_SECONDS', -1.0):
+            shown = wordle._best_erd_guess(self.gs, self.soln())
+        self.assertIn(shown[0], _TIED_BRANCH)
+
+    def test_a_slow_check_reports_progress_and_the_time_limit(self):
+        # The clock starts at zero and then reads eleven seconds on: progress
+        # is due at the first tick, and the ten-second deadline has passed by
+        # the engine's first check of it.
+        clock = itertools.chain([0.0], itertools.repeat(11.0))
+        out = io.StringIO()
+        with mock.patch.object(wordle.time, 'time', lambda: next(clock)), \
+                redirect_stdout(out):
+            shown = wordle._best_erd_guess(self.gs, self.soln())
+        self.assertEqual(shown, self.stored())
+        self.assertTrue(out.getvalue())
 
 
 if __name__ == '__main__':

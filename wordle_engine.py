@@ -8,6 +8,7 @@ import math
 import time
 from collections import defaultdict, OrderedDict
 from enum import Enum, auto
+from typing import NamedTuple
 
 from cache_sqlite import ScoreCache
 from erd_lattice import ERD_LATTICE_NOISE_MARGIN, erd_numerator
@@ -2046,6 +2047,120 @@ def min_expected_guesses(branch_words, cache, score_cache,
     if status == OVER_DEPTH_BUDGET or (budget is not None and cost == float('inf')):
         return None   # unsolvable within budget
     return cost
+
+
+class TieRuleChoice(NamedTuple):
+    """The guess to show for a branch after breaking ERD ties.
+
+    complete is False when the deadline stopped the check early: guess and
+    max_remaining_depth then describe a valid ERD-optimal line, but a tied
+    guess with a lower worst case, or a tied possible answer, may remain.
+    """
+    guess: str
+    max_remaining_depth: int
+    complete: bool
+
+
+def choose_under_tie_rule(branch_words, best_guess, best_erd,
+                          max_remaining_depth, cache, score_cache, *,
+                          guesses, policy, pattern_matrix=None,
+                          branch_floor_table=None, deadline=None,
+                          worst_case_deadline=None, heartbeat=None):
+    """Break ties among guesses whose ERD equals `best_erd`.
+
+    best_guess, best_erd and max_remaining_depth are an exact result for
+    `branch_words`, as read from score_cache.  Among the guesses with that
+    same ERD, the rule prefers:
+
+    1. the lowest worst case (max_remaining_depth), then
+    2. a possible answer (a word in `branch_words`, which can win this turn)
+       over any other word.
+
+    Between two possible answers, or two words that are not, candidate order
+    decides, as it does in the search.
+
+    Condition 1 is a solve at one budget below the worst case found so far,
+    with the ceiling half a lattice step above best_erd: a solve that still
+    reaches best_erd proves a line of the same ERD one guess shorter, and any
+    line costing more is cut.  A branch of two or more words cannot be solved
+    in fewer than two guesses, so the search stops there.  Condition 2
+    evaluates each possible answer at the lowest worst case with the same
+    ceiling, so only a strictly worse ERD, or a deeper worst case, cuts it.
+    Ties are decided on integer numerators over len(branch_words), never on
+    floats.
+
+    Condition 1 can need minutes on a large branch, and condition 2 rarely
+    needs a second, so condition 1 also stops at `worst_case_deadline`, and
+    condition 2 then runs against the worst case found so far.  `deadline`
+    stops both.  A choice either deadline cut short has complete=False.
+
+    Every result the solves prove is written to score_cache as any search
+    writes it.  Nothing replaces the stored best guess: the choice is
+    recomputed when asked for.
+    """
+    n = len(branch_words)
+    numerator = erd_numerator(best_erd, n) if n else None
+    if n < 2 or max_remaining_depth is None or numerator is None:
+        return TieRuleChoice(best_guess, max_remaining_depth, True)
+    if guesses is not None:
+        guesses = tuple(guesses)
+        if branch_floor_table is None:
+            branch_floor_table = BranchFloorTable(
+                guesses, cache=cache, pattern_matrix=pattern_matrix)
+    bound = (numerator + 0.5) / n
+    branch_key = ScoreCache.encode_subset(branch_words)
+    guess, lowest = best_guess, max_remaining_depth
+    complete = True
+
+    # The search reads its deadline only on entering a sub-solve, and a large
+    # branch can spend minutes cutting candidates by their bounds without
+    # entering one.  The cancel check runs before every candidate.
+    def stop_after(limit):
+        return lambda: limit is not None and time.time() > limit
+
+    worst_case_limit = min(
+        (limit for limit in (deadline, worst_case_deadline)
+         if limit is not None), default=None)
+    while lowest > 2:
+        result = _solve_subset(
+            branch_words, cache, score_cache, lowest - 1, worst_case_limit,
+            guesses, policy, stop_after(worst_case_limit), heartbeat, None,
+            None, branch_floor_table=branch_floor_table, ceiling=bound,
+            pattern_matrix=pattern_matrix)
+        if result in _ABORT_STATUSES:
+            complete = False
+            break
+        status, cost = result[0], result[1]
+        if status != SOLVED or erd_numerator(cost, n) != numerator:
+            break
+        entry = score_cache.read_for_budget(branch_key, policy, lowest - 1)
+        if entry is None:
+            break
+        guess, lowest = entry[0], lowest - 1
+
+    branch_set = set(branch_words)
+    if guess in branch_set:
+        return TieRuleChoice(guess, lowest, complete)
+    candidate_list = guesses if guesses is not None else branch_words
+    past_deadline = stop_after(deadline)
+    for word in candidate_list:
+        if word not in branch_set:
+            continue
+        # A candidate settled from cached results enters no sub-solve, so
+        # nothing inside it would notice the deadline.
+        if past_deadline():
+            return TieRuleChoice(guess, lowest, False)
+        status, cost, _depth, _floor = evaluate_candidate(
+            branch_words, word, cache, score_cache, n=n, best_erd=bound,
+            deadline=deadline, guesses=guesses, policy=policy,
+            cancel_check=past_deadline, heartbeat=heartbeat,
+            budget=lowest, pattern_matrix=pattern_matrix,
+            branch_floor_table=branch_floor_table)
+        if status in _ABORT_STATUSES:
+            return TieRuleChoice(guess, lowest, False)
+        if status == SOLVED and erd_numerator(cost, n) == numerator:
+            return TieRuleChoice(word, lowest, complete)
+    return TieRuleChoice(guess, lowest, complete)
 
 
 def verify_erd_cache(words, cache, score_cache, policy, max_nodes=2000):
