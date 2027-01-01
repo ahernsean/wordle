@@ -2091,8 +2091,10 @@ def choose_under_tie_rule(branch_words, best_guess, best_erd,
 
     Condition 1 can need minutes on a large branch, and condition 2 rarely
     needs a second, so condition 1 also stops at `worst_case_deadline`, and
-    condition 2 then runs against the worst case found so far.  `deadline`
-    stops both.  A choice either deadline cut short has complete=False.
+    condition 2 then runs against the worst case found so far.  A possible
+    answer chosen there reports its own worst case, which can be lower than
+    that one.  `deadline` stops both.  A choice either deadline cut short has
+    complete=False.
 
     Every result the solves prove is written to score_cache as any search
     writes it.  Nothing replaces the stored best guess: the choice is
@@ -2150,7 +2152,7 @@ def choose_under_tie_rule(branch_words, best_guess, best_erd,
         # nothing inside it would notice the deadline.
         if past_deadline():
             return TieRuleChoice(guess, lowest, False)
-        status, cost, _depth, _floor = evaluate_candidate(
+        status, cost, depth, _floor = evaluate_candidate(
             branch_words, word, cache, score_cache, n=n, best_erd=bound,
             deadline=deadline, guesses=guesses, policy=policy,
             cancel_check=past_deadline, heartbeat=heartbeat,
@@ -2159,7 +2161,7 @@ def choose_under_tie_rule(branch_words, best_guess, best_erd,
         if status in _ABORT_STATUSES:
             return TieRuleChoice(guess, lowest, False)
         if status == SOLVED and erd_numerator(cost, n) == numerator:
-            return TieRuleChoice(word, lowest, complete)
+            return TieRuleChoice(word, depth, complete)
     return TieRuleChoice(guess, lowest, complete)
 
 

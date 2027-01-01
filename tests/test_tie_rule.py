@@ -10,14 +10,19 @@ among equals is left to candidate order, as in the search, so the tests
 accept any of them.
 """
 import os
+import random
 import tempfile
 import time
 import unittest
 
 from cache_sqlite import ScoreCache
-from tests.test_erd_oracle import ExactERD, _CaseMixin
+from pattern_matrix import PatternMatrix
+from tests.test_erd_oracle import (
+    _ALL_ANSWER_WORDS, _ALL_GUESS_WORDS, ExactERD, _CaseMixin,
+)
 from wordle_engine import (
-    ERD_ALL, ResponseCache, choose_under_tie_rule, min_expected_guesses,
+    ERD_ALL, SOLVED, ResponseCache, calculate_response, choose_under_tie_rule,
+    evaluate_candidate, min_expected_guesses,
 )
 
 
@@ -182,6 +187,50 @@ class TestWhatTheRuleLeavesAlone(_TieRuleCase, unittest.TestCase):
             guesses=self.wide_pool, policy=ERD_ALL, pattern_matrix=self.matrix)
         self.assertNotEqual(choice.guess, before[0])
         self.assertEqual(score_cache.read_for_budget(key, ERD_ALL, 4), before)
+
+
+class TestTheChoiceReportsItsOwnWorstCase(unittest.TestCase):
+    """A possible answer found after the worst-case check stopped can have a
+    shorter worst case than the stored guess.  The choice reports the
+    answer's own.
+
+    The branch is the 36 answers SALET leaves with BATCH among them, searched
+    with 100 sampled guesses.  The stored guess there is a non-answer with
+    worst case 5, and the first tied possible answer solves within 4.
+    """
+
+    def test_a_possible_answer_reports_its_own_worst_case(self):
+        response = calculate_response('salet', 'batch')
+        branch = sorted(word for word in _ALL_ANSWER_WORDS
+                        if calculate_response('salet', word) == response)
+        guesses = tuple(sorted(
+            set(branch) | set(random.Random(555).sample(_ALL_GUESS_WORDS, 100))))
+        handle = tempfile.NamedTemporaryFile(suffix=".sqlite3", delete=False)
+        handle.close()
+        self.addCleanup(os.unlink, handle.name)
+        score_cache = ScoreCache(handle.name, branch)
+        self.addCleanup(score_cache.close)
+        cache = ResponseCache(branch)
+        matrix = PatternMatrix.build(list(guesses), branch)
+        min_expected_guesses(branch, cache, score_cache, guesses=guesses,
+                             budget=5, policy=ERD_ALL, pattern_matrix=matrix)
+        stored = score_cache.read_for_budget(
+            ScoreCache.encode_subset(branch), ERD_ALL, 5)
+        choice = choose_under_tie_rule(
+            branch, stored[0], stored[1], stored[2], cache, score_cache,
+            guesses=guesses, policy=ERD_ALL, pattern_matrix=matrix,
+            worst_case_deadline=time.time() - 1)
+        self.assertNotIn(stored[0], branch)
+        self.assertIn(choice.guess, branch)
+        self.assertLess(choice.max_remaining_depth, stored[2])
+        # The reported worst case is one the chosen guess actually reaches.
+        status, cost, _depth, _floor = evaluate_candidate(
+            branch, choice.guess, cache, score_cache, n=len(branch),
+            best_erd=stored[1] + 0.5 / len(branch), guesses=guesses,
+            policy=ERD_ALL, budget=choice.max_remaining_depth,
+            pattern_matrix=matrix)
+        self.assertEqual((status, round(cost * len(branch))),
+                         (SOLVED, round(stored[1] * len(branch))))
 
 
 if __name__ == '__main__':
