@@ -2120,6 +2120,29 @@ def choose_under_tie_rule(branch_words, best_guess, best_erd,
     def stop_after(limit):
         return lambda: limit is not None and time.time() > limit
 
+    def first_tie(candidates, budget, limit):
+        """The first of `candidates` that reaches the ERD within `budget`,
+        as (word, its worst case, stopped).  word is None when none does or
+        `limit` passed first, and stopped says which."""
+        past_limit = stop_after(limit)
+        for word in candidates:
+            # A candidate settled from cached results enters no sub-solve,
+            # so nothing inside it would notice the deadline.
+            if past_limit():
+                return None, None, True
+            status, cost, depth, _floor = evaluate_candidate(
+                branch_words, word, cache, score_cache, n=n, best_erd=bound,
+                deadline=limit, guesses=guesses, policy=policy,
+                cancel_check=past_limit, heartbeat=heartbeat,
+                budget=budget, pattern_matrix=pattern_matrix,
+                branch_floor_table=branch_floor_table)
+            if status in _ABORT_STATUSES:
+                return None, None, True
+            if status == SOLVED and erd_numerator(cost, n) == numerator:
+                return word, depth, False
+        return None, None, False
+
+    candidate_list = guesses if guesses is not None else branch_words
     worst_case_limit = min(
         (limit for limit in (deadline, worst_case_deadline)
          if limit is not None), default=None)
@@ -2135,35 +2158,30 @@ def choose_under_tie_rule(branch_words, best_guess, best_erd,
         status, cost = result[0], result[1]
         if status != SOLVED or erd_numerator(cost, n) != numerator:
             break
+        # A solve that finds the branch already stored keeps the stored row,
+        # which is deeper than this budget, and then records nothing here.
+        # The guess is then found again from the results the solve left
+        # cached.
         entry = score_cache.read_for_budget(branch_key, policy, lowest - 1)
-        if entry is None:
+        if entry is not None:
+            guess, lowest = entry[0], entry[2]
+            continue
+        word, depth, stopped = first_tie(
+            candidate_list, lowest - 1, worst_case_limit)
+        if word is None:
+            complete = complete and not stopped
             break
-        guess, lowest = entry[0], lowest - 1
+        guess, lowest = word, depth
 
     branch_set = set(branch_words)
     if guess in branch_set:
         return TieRuleChoice(guess, lowest, complete)
-    candidate_list = guesses if guesses is not None else branch_words
-    past_deadline = stop_after(deadline)
-    for word in candidate_list:
-        if word not in branch_set:
-            continue
-        # A candidate settled from cached results enters no sub-solve, so
-        # nothing inside it would notice the deadline.
-        if past_deadline():
-            return TieRuleChoice(guess, lowest, False)
-        status, cost, depth, _floor = evaluate_candidate(
-            branch_words, word, cache, score_cache, n=n, best_erd=bound,
-            deadline=deadline, guesses=guesses, policy=policy,
-            cancel_check=past_deadline, heartbeat=heartbeat,
-            budget=lowest, pattern_matrix=pattern_matrix,
-            branch_floor_table=branch_floor_table)
-        if status in _ABORT_STATUSES:
-            return TieRuleChoice(guess, lowest, False)
-        if status == SOLVED and erd_numerator(cost, n) == numerator:
-            return TieRuleChoice(word, depth, complete)
-    return TieRuleChoice(guess, lowest, complete)
-
+    word, depth, stopped = first_tie(
+        [word for word in candidate_list if word in branch_set],
+        lowest, deadline)
+    if word is not None:
+        return TieRuleChoice(word, depth, complete)
+    return TieRuleChoice(guess, lowest, complete and not stopped)
 
 def verify_erd_cache(words, cache, score_cache, policy, max_nodes=2000):
     """Spot-check a cached ERD entry against its own cached subtree.
