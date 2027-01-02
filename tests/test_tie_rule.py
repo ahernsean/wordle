@@ -293,7 +293,7 @@ class TestTheChoiceReportsItsOwnWorstCase(unittest.TestCase):
         self.assertIn(choice.guess, branch)
         self.assertLess(choice.max_remaining_depth, stored[2])
         # The reported worst case is one the chosen guess actually reaches.
-        status, cost, _depth, _floor = evaluate_candidate(
+        status, cost, _max_remaining_depth, _floor = evaluate_candidate(
             branch, choice.guess, cache, score_cache, n=len(branch),
             best_erd=stored[1] + 0.5 / len(branch), guesses=guesses,
             policy=ERD_ALL, budget=choice.max_remaining_depth,

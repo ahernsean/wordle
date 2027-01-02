@@ -2130,7 +2130,7 @@ def choose_under_tie_rule(branch_words, best_guess, best_erd,
             # so nothing inside it would notice the deadline.
             if past_limit():
                 return None, None, True
-            status, cost, depth, _floor = evaluate_candidate(
+            status, cost, tied_max_remaining_depth, _floor = evaluate_candidate(
                 branch_words, word, cache, score_cache, n=n, best_erd=bound,
                 deadline=limit, guesses=guesses, policy=policy,
                 cancel_check=past_limit, heartbeat=heartbeat,
@@ -2139,7 +2139,7 @@ def choose_under_tie_rule(branch_words, best_guess, best_erd,
             if status in _ABORT_STATUSES:
                 return None, None, True
             if status == SOLVED and erd_numerator(cost, n) == numerator:
-                return word, depth, False
+                return word, tied_max_remaining_depth, False
         return None, None, False
 
     candidate_list = guesses if guesses is not None else branch_words
@@ -2166,21 +2166,21 @@ def choose_under_tie_rule(branch_words, best_guess, best_erd,
         if entry is not None:
             guess, lowest = entry[0], entry[2]
             continue
-        word, depth, stopped = first_tie(
+        word, tied_max_remaining_depth, stopped = first_tie(
             candidate_list, lowest - 1, worst_case_limit)
         if word is None:
             complete = complete and not stopped
             break
-        guess, lowest = word, depth
+        guess, lowest = word, tied_max_remaining_depth
 
     branch_set = set(branch_words)
     if guess in branch_set:
         return TieRuleChoice(guess, lowest, complete)
-    word, depth, stopped = first_tie(
+    word, tied_max_remaining_depth, stopped = first_tie(
         [word for word in candidate_list if word in branch_set],
         lowest, deadline)
     if word is not None:
-        return TieRuleChoice(word, depth, complete)
+        return TieRuleChoice(word, tied_max_remaining_depth, complete)
     return TieRuleChoice(guess, lowest, complete and not stopped)
 
 def verify_erd_cache(words, cache, score_cache, policy, max_nodes=2000):
