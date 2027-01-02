@@ -4061,6 +4061,8 @@ class TestPrintStatusSingleBoard(unittest.TestCase):
             compliance=ComplianceFilter.UNFILTERED,
             constrained_erd_cache=None,
             precache_solver=precache_solver,
+            all_words=GUESSES,
+            pattern_matrix=None,
         )
 
     def test_idle_root_single_line(self):

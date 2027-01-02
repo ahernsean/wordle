@@ -17,6 +17,7 @@ import platform
 import select
 import threading
 import time
+import weakref
 from collections import defaultdict
 from datetime import datetime
 import contextlib
@@ -44,7 +45,7 @@ from wordle_engine import (
     decode_response, max_entropy,
     answer_to_restriction, enumerate_branches,
     min_expected_guesses, verify_erd_cache, rank_candidates_by_max_group_size_then_entropy_gain,
-    evaluate_candidate, BranchFloorTable, SOLVED,
+    evaluate_candidate, BranchFloorTable, SOLVED, choose_under_tie_rule,
     ERD_ALL, ERD_ANSWERS, ERD_CONSTRAINED, ERD_ANSWERS_UNFILTERED,
     GAME_GUESSES,
 )
@@ -65,7 +66,7 @@ ANSWER_FILE = DEFAULT_ANSWER_LIST_PATH
 WORDS_FILE = DEFAULT_CANDIDATE_LIST_PATH
 ENGINE_PATH = wordle_engine.__file__
 LOG_FILE = DEFAULT_DEBUG_LOG_PATH
-BUILD = "b144"
+BUILD = "b145"
 
 # Diagnostic log for background solver threads (ERDSolver,
 # BranchPrecacheSolver) — periodic progress, lifecycle events, and any
@@ -1226,6 +1227,11 @@ def _best_erd_guess(gs, soln):
     the branch's current budget, so a budget-specific exact result (imported
     or freshly computed under a remaining-depth cap) is visible even when no
     unrestricted result is cached.
+
+    The word is the stored best guess after breaking ties at its ERD: a
+    lower worst case first, then a possible answer over any other word.
+    The tuple keeps read_for_budget's shape, (word, ERD, worst case,
+    solve budget), with the worst case of the word returned.
     """
     words = soln.current_words
     if len(words) < 2:
@@ -1234,8 +1240,84 @@ def _best_erd_guess(gs, soln):
     if score_cache is None:
         return None
     budget = _current_erd_budget(soln)
-    return score_cache.read_for_budget(
-        ScoreCache.encode_subset(words), policy, budget)
+    branch_key = ScoreCache.encode_subset(words)
+    hit = score_cache.read_for_budget(branch_key, policy, budget)
+    if hit is None:
+        return None
+    choice = _tie_rule_choice(gs, soln, score_cache, policy, branch_key, hit)
+    return (choice.guess, hit[1], choice.max_remaining_depth, hit[3])
+
+
+# How long the guess shown for a position may wait on breaking ERD ties.
+# Past it the check stops and shows the best line found so far.  Positions of
+# about a hundred words or fewer finish well inside both limits; only the
+# largest groups after an opener reach them.  There the worst-case check can
+# need minutes, so it has its own shorter limit and leaves the rest of the time
+# to the possible-answer check.
+TIE_RULE_TIME_LIMIT_SECONDS = 5.0
+TIE_RULE_WORST_CASE_TIME_LIMIT_SECONDS = 2.0
+
+# Tie-rule choices already made, per score cache, keyed by the stored hit
+# they were made from.  A stored exact result is never replaced, so a choice
+# stays correct for the session, and the status line, the guess prompt and
+# the test command all ask for it without repeating the work.
+_tie_rule_choices = weakref.WeakKeyDictionary()
+
+
+def _tie_rule_choice(gs, soln, score_cache, policy, branch_key, hit):
+    """The guess to show for soln's branch given its stored hit, after
+    breaking ERD ties by lower worst case, then by possible answer (see
+    wordle_engine.choose_under_tie_rule).
+
+    Shows progress dots once the check has run for two seconds, like any
+    other slow foreground computation here.  The worst-case check stops at
+    TIE_RULE_WORST_CASE_TIME_LIMIT_SECONDS and the whole check at
+    TIE_RULE_TIME_LIMIT_SECONDS, each keeping the best line found by then.
+    """
+    best_guess, best_erd, max_remaining_depth = hit[0], hit[1], hit[2]
+    choices = _tie_rule_choices.setdefault(score_cache, {})
+    key = (policy, branch_key, best_guess, best_erd, max_remaining_depth)
+    choice = choices.get(key)
+    if choice is not None:
+        return choice
+
+    started = time.time()
+    progress = {'on': False, 'next_dot': 2.0}
+
+    def _tick():
+        elapsed = time.time() - started
+        if elapsed < 2.0:
+            return
+        if not progress['on']:
+            print('  Checking tied guesses...', end='', flush=True)
+            progress['on'] = True
+        if elapsed >= progress['next_dot']:
+            print('.', end='', flush=True)
+            progress['next_dot'] += 1.0
+
+    choice = choose_under_tie_rule(
+        soln.current_words, best_guess, best_erd, max_remaining_depth,
+        soln.cache, score_cache,
+        guesses=_erd_mode_config(gs).guesses_fn(gs, soln), policy=policy,
+        pattern_matrix=gs.pattern_matrix,
+        deadline=started + TIE_RULE_TIME_LIMIT_SECONDS,
+        worst_case_deadline=started + TIE_RULE_WORST_CASE_TIME_LIMIT_SECONDS,
+        heartbeat=_tick)
+    elapsed = time.time() - started
+    if progress['on']:
+        suffix = '' if choice.complete else ', cut short at the time limit'
+        print(f' {elapsed:.0f}s{suffix}')
+    if (choice.guess != best_guess
+            or choice.max_remaining_depth != max_remaining_depth
+            or not choice.complete):
+        logger.info(
+            "Tie rule: %s (worst case %s) -> %s (worst case %s), %s in %.1fs",
+            best_guess.upper(), max_remaining_depth, choice.guess.upper(),
+            choice.max_remaining_depth,
+            'complete' if choice.complete else 'cut short at the time limit',
+            elapsed)
+    choices[key] = choice
+    return choice
 
 
 def _format_cache_timestamp(mtime):
