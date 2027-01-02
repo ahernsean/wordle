@@ -19,7 +19,8 @@ from unittest import mock
 
 import import_cache
 from cache_sqlite import (CacheWriteConflict, ScoreCache,
-                          branch_reference, exact_results_agree)
+                          ShallowestResultLayer, branch_reference,
+                          exact_results_agree)
 from wordle_engine import ERD_ALL, _cache_reuse
 
 WORDS = ["crane", "slate", "trace", "stale", "tales"]
@@ -44,6 +45,73 @@ class _CacheTest(unittest.TestCase):
     def count(self, score_cache, table):
         return score_cache._conn.execute(
             f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+
+
+class ShallowestResultLayerTest(_CacheTest):
+    """Of two exact results for one scope, the layer keeps the lower worst
+    case, and the cache beneath it is never written."""
+
+    def layered(self):
+        score_cache = self.cache()
+        score_cache.write(self.key, ERD_ALL, "crane", 2.0, max_depth=4)
+        return score_cache, ShallowestResultLayer(score_cache)
+
+    def test_a_shorter_line_is_what_later_reads_return(self):
+        score_cache, layer = self.layered()
+        kept = layer.write(self.key, ERD_ALL, "slate", 2.0, max_depth=3)
+        self.assertEqual(kept, ("slate", 2.0, 3, None))
+        self.assertEqual(layer.read_with_depth(self.key, ERD_ALL), kept)
+        self.assertEqual(layer.read(self.key, ERD_ALL), ("slate", 2.0))
+        self.assertEqual(layer.read_for_budget(self.key, ERD_ALL, 3), kept)
+        self.assertEqual(score_cache.read_with_depth(self.key, ERD_ALL),
+                         ("crane", 2.0, 4, None))
+
+    def test_a_deeper_or_equal_line_is_not_kept(self):
+        score_cache, layer = self.layered()
+        self.assertEqual(
+            layer.write(self.key, ERD_ALL, "slate", 2.0, max_depth=4),
+            ("crane", 2.0, 4, None))
+        layer.write(self.key, ERD_ALL, "trace", 2.0, max_depth=3)
+        self.assertEqual(
+            layer.write(self.key, ERD_ALL, "stale", 2.0, max_depth=5),
+            ("trace", 2.0, 3, None))
+        self.assertEqual(layer.read_with_depth(self.key, ERD_ALL)[0], "trace")
+
+    def test_a_result_at_another_cost_is_refused(self):
+        _score_cache, layer = self.layered()
+        with self.assertRaises(CacheWriteConflict):
+            layer.write(self.key, ERD_ALL, "slate", 2.2, max_depth=3)
+
+    def test_a_budget_result_stands_beside_the_unrestricted_one(self):
+        score_cache, layer = self.layered()
+        held = layer.write(self.key, ERD_ALL, "slate", 2.4, max_depth=3,
+                           solve_budget=3)
+        self.assertEqual(layer.read_for_budget(self.key, ERD_ALL, 3), held)
+        self.assertEqual(layer.read_for_budget(self.key, ERD_ALL, 4)[0],
+                         "crane")
+        self.assertIsNone(score_cache.read_for_budget(self.key, ERD_ALL, 3))
+
+    def test_a_budget_result_below_is_compared_at_its_own_budget(self):
+        score_cache, layer = self.layered()
+        score_cache.write(self.key, ERD_ALL, "slate", 2.4, max_depth=3,
+                          solve_budget=3)
+        self.assertEqual(
+            layer.write(self.key, ERD_ALL, "trace", 2.4, max_depth=3,
+                        solve_budget=3),
+            ("slate", 2.4, 3, 3))
+
+    def test_losses_are_read_from_both_and_written_to_the_layer(self):
+        score_cache, layer = self.layered()
+        score_cache.write_loss(self.key, ERD_ALL, 2)
+        self.assertEqual(layer.read_loss(self.key, ERD_ALL), 2)
+        layer.write_loss(self.key, ERD_ALL, 3)
+        layer.write_loss(self.key, ERD_ALL, 1)
+        self.assertEqual(layer.read_loss(self.key, ERD_ALL), 3)
+        self.assertEqual(score_cache.read_loss(self.key, ERD_ALL), 2)
+
+    def test_everything_else_is_the_cache_beneath(self):
+        score_cache, layer = self.layered()
+        self.assertIs(layer.encode_subset, score_cache.encode_subset)
 
 
 class WriteRoutingTest(_CacheTest):

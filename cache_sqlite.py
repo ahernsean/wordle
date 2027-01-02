@@ -2310,3 +2310,102 @@ class MemoryScoreCache:
 
     def close(self):
         pass
+
+
+class ShallowestResultLayer:
+    """An in-memory layer over a score cache in which, of two exact results
+    for one scope, the one with the lower worst case stands.
+
+    The cache underneath keeps the first exact result stored for a scope,
+    because a parent reduced from it must go on describing a subtree the
+    child supports.  A search that breaks ERD ties by worst case needs the
+    opposite: a shorter line it proves has to be what later reads of that
+    branch return, or every parent above it is reduced from the deeper line
+    again.  A parent reduced from the shorter line is still supported, since
+    that line is exact and no deeper.
+
+    Reads take this layer's result where it holds one that applies, and the
+    cache's otherwise.  Writes of results and losses land here and never
+    reach the cache, so nothing below is changed.  Everything else, such as
+    candidate scores and response decompositions, goes straight to the
+    cache.
+    """
+
+    def __init__(self, backing):
+        self._backing = backing
+        # (branch_key, policy, solve_budget) ->
+        #     (best_guess, best_score, max_depth, solve_budget)
+        self._results = {}
+        # (branch_key, policy) -> largest budget proven a loss
+        self._losses = {}
+
+    def __getattr__(self, name):
+        return getattr(self._backing, name)
+
+    @staticmethod
+    def _worst_case(entry):
+        return float('inf') if entry[2] is None else entry[2]
+
+    def read_with_depth(self, branch_key, policy):
+        held = self._results.get((branch_key, policy, None))
+        if held is not None:
+            return held
+        return self._backing.read_with_depth(branch_key, policy)
+
+    def read(self, branch_key, policy):
+        held = self._results.get((branch_key, policy, None))
+        if held is not None:
+            return held[:2]
+        return self._backing.read(branch_key, policy)
+
+    def read_for_budget(self, branch_key, policy, budget):
+        """The entry a search at `budget` should reuse — see ScoreCache."""
+        canonical = self._results.get((branch_key, policy, None))
+        if canonical is not None and (
+                budget is None or self._worst_case(canonical) <= budget):
+            return canonical
+        if budget is not None:
+            held = self._results.get((branch_key, policy, budget))
+            if held is not None:
+                return held
+        # This layer's unrestricted result is never deeper than the cache's,
+        # so when it does not fit the budget the cache's does not either.
+        return self._backing.read_for_budget(branch_key, policy, budget)
+
+    def write(self, branch_key, policy, best_guess, best_score,
+              max_depth=None, solve_budget=None):
+        """Keep the lower worst case of this result and the one already
+        visible for its scope, and return the one kept.  A disagreement on
+        cost raises CacheWriteConflict."""
+        key = (branch_key, policy, solve_budget)
+        visible = self._results.get(key)
+        if visible is None:
+            below = (self._backing.read_with_depth(branch_key, policy)
+                     if solve_budget is None else
+                     self._backing.read_for_budget(
+                         branch_key, policy, solve_budget))
+            if below is not None and below[3] == solve_budget:
+                visible = below
+        entry = (best_guess, best_score, max_depth, solve_budget)
+        if visible is not None:
+            if abs(visible[1] - best_score) > EXACT_SCORE_TOLERANCE:
+                raise CacheWriteConflict(
+                    f"{branch_reference(branch_key)} at policy={policy} "
+                    f"budget={solve_budget}: stored {visible[1]!r}, "
+                    f"incoming {best_score!r}")
+            if self._worst_case(visible) <= self._worst_case(entry):
+                return visible
+        self._results[key] = entry
+        return entry
+
+    def read_loss(self, branch_key, policy, refresh=False):
+        held = self._losses.get((branch_key, policy))
+        below = self._backing.read_loss(branch_key, policy, refresh=refresh)
+        known = [budget for budget in (held, below) if budget is not None]
+        return max(known) if known else None
+
+    def write_loss(self, branch_key, policy, budget):
+        key = (branch_key, policy)
+        prior = self._losses.get(key)
+        if prior is None or budget > prior:
+            self._losses[key] = budget

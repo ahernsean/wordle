@@ -14,9 +14,7 @@ import random
 import tempfile
 import time
 import unittest
-from unittest import mock
 
-import wordle_engine
 from cache_sqlite import ScoreCache
 from pattern_matrix import PatternMatrix
 from tests.test_erd_oracle import (
@@ -191,71 +189,68 @@ class TestWhatTheRuleLeavesAlone(_TieRuleCase, unittest.TestCase):
         self.assertEqual(score_cache.read_for_budget(key, ERD_ALL, 4), before)
 
 
-class TestAShorterLineTheCacheKeptNoRowFor(unittest.TestCase):
-    """The search stores one result per branch and keeps the first.  A line
-    with the same ERD and a shorter worst case, proved when the branch is
-    already stored, leaves the stored row in place, so the choice cannot be
-    read back from the cache and is found again.
+class TestAShorterLineBeneathAStoredBranch(unittest.TestCase):
+    """The cache keeps the first exact result stored for a branch.  A line
+    with the same ERD and a shorter worst case, proved for a branch already
+    stored, is dropped there, so the check holds its results in memory where
+    the shorter line stands.
 
     PALES, TALES and WALES: searched with the answers first, PALES is stored
     at ERD 2 with worst case 3.  APTLY splits all three, the same ERD with
-    worst case 2, and a search that tries it first proves that line.
+    worst case 2.  HILLS, MILLS and SILLS are the same with SHIMS.
     """
 
-    branch = ['pales', 'tales', 'wales']
-    # With APTLY first, the solve rejects no candidate for its worst case, so
-    # it records its result as the unrestricted optimum and keeps PALES.
-    reordered = ('aptly', 'pales', 'tales', 'wales')
+    triples = (['pales', 'tales', 'wales'], ['hills', 'mills', 'sills'])
+    splitters = ('aptly', 'shims')
 
     def setUp(self):
+        answers = sorted(word for triple in self.triples for word in triple)
         handle = tempfile.NamedTemporaryFile(suffix=".sqlite3", delete=False)
         handle.close()
         self.addCleanup(os.unlink, handle.name)
-        self.score_cache = ScoreCache(handle.name, self.branch)
+        self.score_cache = ScoreCache(handle.name, answers)
         self.addCleanup(self.score_cache.close)
-        self.cache = ResponseCache(self.branch)
-        min_expected_guesses(self.branch, self.cache, self.score_cache,
-                             guesses=('pales', 'tales', 'wales', 'aptly'),
+        self.cache = ResponseCache(answers)
+
+    def store(self, branch):
+        """Solve `branch` with its own answers tried first and return the
+        stored result."""
+        min_expected_guesses(branch, self.cache, self.score_cache,
+                             guesses=tuple(branch) + self.splitters,
                              budget=5, policy=ERD_ALL)
-        self.key = ScoreCache.encode_subset(self.branch)
-        self.stored = self.score_cache.read_for_budget(self.key, ERD_ALL, 5)
-        self.assertEqual(self.stored[:3], ('pales', 2.0, 3))
+        return self.score_cache.read_for_budget(
+            ScoreCache.encode_subset(branch), ERD_ALL, 5)
 
-    def choose(self, **deadlines):
+    def choose(self, branch, stored):
         return choose_under_tie_rule(
-            self.branch, self.stored[0], self.stored[1], self.stored[2],
-            self.cache, self.score_cache, guesses=self.reordered,
-            policy=ERD_ALL, **deadlines)
+            branch, stored[0], stored[1], stored[2], self.cache,
+            self.score_cache, guesses=self.splitters + tuple(branch),
+            policy=ERD_ALL, worst_case_deadline=time.time() + 10)
 
-    def test_the_shorter_line_is_chosen(self):
-        choice = self.choose()
-        self.assertEqual(choice, ('aptly', 2, True))
+    def test_the_shorter_line_of_a_stored_branch_is_chosen(self):
+        branch = self.triples[0]
+        stored = self.store(branch)
+        self.assertEqual(stored[:3], ('pales', 2.0, 3))
+        self.assertEqual(self.choose(branch, stored), ('aptly', 2, True))
+
+    def test_a_shorter_line_beneath_a_stored_branch_reaches_its_parent(self):
+        for triple in self.triples:
+            self.store(triple)
+        branch = sorted(word for triple in self.triples for word in triple)
+        stored = self.store(branch)
+        self.assertEqual(stored[2], 4)
+        choice = self.choose(branch, stored)
+        self.assertEqual(choice.max_remaining_depth, 3)
+        self.assertTrue(choice.complete)
+
+    def test_nothing_the_check_proves_is_written_to_the_cache(self):
+        branch = self.triples[0]
+        stored = self.store(branch)
+        self.choose(branch, stored)
+        key = ScoreCache.encode_subset(branch)
         self.assertEqual(
-            self.score_cache.read_for_budget(self.key, ERD_ALL, 5), self.stored)
-
-    def test_finding_the_guess_again_stops_at_the_worst_case_deadline(self):
-        # The clock passes the deadline once the outermost solve has
-        # returned, so only the search for the guess can notice it.  The
-        # solve's own sub-solves come through the same name.
-        solve = wordle_engine._solve_subset
-        now = [0.0]
-        open_solves = [0]
-
-        def solve_then_pass_the_deadline(*args, **kwargs):
-            open_solves[0] += 1
-            try:
-                return solve(*args, **kwargs)
-            finally:
-                open_solves[0] -= 1
-                if open_solves[0] == 0:
-                    now[0] = 100.0
-
-        with mock.patch.object(wordle_engine, '_solve_subset',
-                               solve_then_pass_the_deadline), \
-                mock.patch.object(wordle_engine.time, 'time',
-                                  lambda: now[0]):
-            choice = self.choose(worst_case_deadline=50.0)
-        self.assertEqual(choice, ('pales', 3, False))
+            self.score_cache.read_for_budget(key, ERD_ALL, 5), stored)
+        self.assertIsNone(self.score_cache.read_for_budget(key, ERD_ALL, 2))
 
 
 class TestTheChoiceReportsItsOwnWorstCase(unittest.TestCase):
