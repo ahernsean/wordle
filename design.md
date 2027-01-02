@@ -155,12 +155,14 @@ evaluate_candidate(branch_words, candidate, cache, score_cache, *,
                    best_erd, budget, ...) -> (status, cost, max_depth, floor_hit)
 ```
 
-Evaluates one candidate's exact ERD for solving `branch_words`. Returns one of:
-- `('ok', cost, md, floor)` — fully evaluated; `cost < best_erd`
-- `('pruned', None, md, floor)` — can't beat `best_erd` or infeasible within budget
-- `('cutoff', None, None, floor)` — provably can't beat the bound (admissible lower bound >= best_erd)
-- `('useless', None, None, floor)` — a response group is all of `branch_words`
-- `('abort', None, None, floor)` — deadline/cancel fired
+Evaluates one candidate's exact ERD for solving `branch_words`. `status` is one of
+the engine's integer status constants:
+- `SOLVED` — fully evaluated; `cost < best_erd`
+- `OVER_ERD_LIMIT` — can't beat `best_erd`, whether refuted by a lower bound
+  before evaluation or partway through it; `cost` is None
+- `OVER_DEPTH_BUDGET` — infeasible within budget; `cost` is None
+- `NO_INFORMATION_GAINED` — a response group is all of `branch_words`
+- `DEADLINE_EXCEEDED` or `CANCEL_RECVD` — deadline/cancel fired
 
 **Branch-and-bound:** a running `best_erd` is shared across all candidate evaluations
 for the same branch. A candidate that provably can't beat `best_erd` is pruned immediately.

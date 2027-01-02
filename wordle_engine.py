@@ -1513,14 +1513,16 @@ def evaluate_candidate(branch_words, candidate, cache, score_cache, *,
     function derives it, falling back to None when branch_words contains a
     word outside the answer universe (the interactive fallback mode).
 
-    Returns (status, cost, max_depth, floor_hit):
-      ('ok', cost, max_remaining_depth, floor)  fully evaluated; cost < best_erd; max_remaining_depth is this
-                               strategy's worst-case line length (None when
-                               unlimited — not tracked).
-      ('pruned', None, max_remaining_depth, floor)   can't beat best_erd, OR infeasible within
-                               budget (a sub-branch hit the floor).
-      ('useless', None, None, floor) a response group is all of `branch_words`.
-      ('abort', None, None, floor)  deadline/cancel fired; caller must stop.
+    Returns (status, cost, max_remaining_depth, floor_hit), where status is
+    one of the engine's integer status constants:
+      SOLVED                 fully evaluated; cost < best_erd, and
+                             max_remaining_depth is this strategy's worst-case
+                             line length (None when unlimited, not tracked).
+      OVER_ERD_LIMIT         cost would reach best_erd; cost is None.
+      OVER_DEPTH_BUDGET      infeasible within budget (a sub-branch hit the
+                             floor); cost is None.
+      NO_INFORMATION_GAINED  a response group is all of `branch_words`.
+      DEADLINE_EXCEEDED or CANCEL_RECVD  the caller must stop.
     floor_hit is always returned (even on early returns) so the caller can
     aggregate taint across all candidates it tries, including discarded ones.
     """
@@ -1724,18 +1726,24 @@ def _solve_subset(branch_words, cache, score_cache, budget, deadline, guesses,
                   hint_cache=None, liveness_tick=None):
     """Budget-aware core of min_expected_guesses.
 
-    Returns (cost, max_depth, floor_hit, cutoff), or None on deadline/cancel
-    abort.
+    Returns (status, cost, max_depth, budget_tainted), or the bare status
+    DEADLINE_EXCEEDED or CANCEL_RECVD (members of _ABORT_STATUSES, not
+    tuples) on abort.
 
-    cutoff distinguishes the two ways a search can fail to return an exact
-    optimum, which the cache MUST treat differently:
-      cutoff=False  cost is exact (the true optimum), OR a definite budget
-                    floor: cost == inf with floor_hit means `branch_words` was
-                    *proven* unsolvable within `budget`.  Either way reusable.
-      cutoff=True   alpha-beta gave up early — every candidate priced out at
-                    >= `ceiling`, so all we know is cost >= ceiling SO FAR;
-                    solvability was never determined.  cost is only a lower
-                    bound (= ceiling); the caller must NOT cache it.
+    status separates the outcomes the cache MUST treat differently:
+      SOLVED             cost is exact: the optimum within `budget`, with
+                         max_depth its worst-case line length.  Reusable.
+      OVER_DEPTH_BUDGET  cost is inf: `branch_words` is *proven* unsolvable
+                         within `budget`.  Reusable as a loss.
+      OVER_ERD_LIMIT     alpha-beta gave up early: every candidate priced out
+                         at >= `ceiling`, so cost (= ceiling) is only a lower
+                         bound and solvability was never determined.  The
+                         caller must NOT cache it.
+
+    budget_tainted says some line was rejected for exceeding the budget, so a
+    SOLVED cost is the optimum within `budget` only, not necessarily the
+    unrestricted optimum.  A solve that keeps the unrestricted ERD at a lower
+    budget is tainted exactly because it rejected the deeper lines.
 
     ceiling seeds the branch-and-bound bound (best_erd) so a deep node prunes
     from a tight value instead of inf.  Default inf = no alpha-beta pressure
